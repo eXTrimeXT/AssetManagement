@@ -10,12 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from fastapi.responses import StreamingResponse
 
-from app.scheduler.scheduler import scheduler
 from apscheduler.triggers.date import DateTrigger
-from app.scheduler.jobs.check_start_and_finish_inventorization import (
-    start_inventory_session_job,
-    complete_inventory_session_job
-)
+
+from app.scheduler import scheduler
+# from app.scheduler.jobs.check_start_and_finish_inventorization import (
+#     start_inventory_session_job,
+#     complete_inventory_session_job
+# )
 
 from app.models.inventorization.Inventorization import InventorizationSession, InventorizationItem
 from app.models.assets.Asset import Asset
@@ -357,6 +358,12 @@ async def _create_single_inventory_session(
         start_date: Optional[datetime],
         end_date: Optional[datetime],
 ) -> Optional[InventorizationSession]:
+
+    # === ЛОКАЛЬНЫЙ ИМПОРТ для разрыва циклической зависимости ===
+    from app.scheduler.jobs.check_start_and_finish_inventorization import (
+        start_inventory_session_job,
+        complete_inventory_session_job
+    )
 
     # 1. Формирование имени сессии (без обращения к БД для создания записи)
     name_parts = []

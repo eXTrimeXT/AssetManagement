@@ -48,7 +48,7 @@ router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inve
 )
 async def get_sessions(
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(50, ge=1, le=200, description="Размер страницы"),
+        page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
         status: Optional[Literal["pending", "in_progress", "completed"]] = Query(
             None,
             description="Фильтр по статусу: pending (ожидает), in_progress (в работе), completed (завершена)"

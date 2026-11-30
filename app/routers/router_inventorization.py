@@ -31,26 +31,45 @@ from app.schemas.PaginationResponse import PaginatedResponse
 
 router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inventorization"])
 
+from datetime import datetime
+
 @router_inventorization.get(
     "/sessions/",
-    response_model=List[InventorizationSessionResponse],
-    summary="Получить список сессий инвентаризации / Get Inventory Sessions List",
+    summary="Получить список сессий инвентаризации с пагинацией и фильтрами",
     description=(
-            "RU: Возвращает список всех сессий инвентаризации с поддержкой пагинации "
-            "через параметры `skip` и `limit`. По умолчанию возвращается до 50 записей. "
-            "Требуется авторизация пользователя.\n\n"
-            "EN: Returns a list of all inventory sessions with pagination support "
-            "via `skip` and `limit` parameters. By default, up to 50 records are returned. "
-            "User authorization is required."
+            "RU: Возвращает пагинированный список сессий инвентаризации с поддержкой "
+            "фильтрации по статусу, департаменту, типу актива, классу материала, "
+            "имени создателя и диапазону дат.\n\n"
+            "EN: Returns a paginated list of inventory sessions with filtering support "
+            "by status, department, asset type, material class, creator name, and date range."
     )
 )
 async def get_sessions(
-        skip: int = 0,
-        limit: int = 1000,
+        page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
+        page_size: int = Query(50, ge=1, le=200, description="Размер страницы"),
+        status: Optional[str] = Query(None, description="Фильтр по статусу (pending, in_progress, completed)"),
+        department_code: Optional[str] = Query(None, description="Фильтр по коду департамента (например, RU01050020)"),
+        asset_type_id: Optional[int] = Query(None, description="Фильтр по ID типа актива"),
+        material_class: Optional[str] = Query(None, description="Фильтр по коду класса материала (поиск по подстроке)"),
+        creator_name_like: Optional[str] = Query(None, description="Поиск по ФИО создателя (частичное совпадение)"),
+        date_from: Optional[datetime] = Query(None, description="Сессии, начавшиеся не раньше этой даты"),
+        date_to: Optional[datetime] = Query(None, description="Сессии, начавшиеся не позже этой даты"),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user)
 ):
-    return await get_inventory_sessions_list(db, skip, limit)
+    result = await get_inventory_sessions_list(
+        db=db,
+        page=page,
+        page_size=page_size,
+        status=status,
+        department_code=department_code,
+        asset_type_id=asset_type_id,
+        material_class=material_class,
+        creator_name_like=creator_name_like,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    return PaginatedResponse(**result)
 
 
 @router_inventorization.get(

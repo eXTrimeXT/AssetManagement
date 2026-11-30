@@ -469,7 +469,8 @@ def _apply_local_filters(
     if name:
         query = query.where(Asset.name.ilike(f"%{name}%"))
     if inventory_id:
-        query = query.where(Asset.inventory_id.ilike(f"%{inventory_id}%"))
+        # query = query.where(Asset.inventory_id.ilike(f"%{inventory_id}%"))
+        query = query.where(Asset.inventory_id == inventory_id)
     if serial_number:
         query = query.where(Asset.serial_number.ilike(f"%{serial_number}%"))
     if model_id is not None:

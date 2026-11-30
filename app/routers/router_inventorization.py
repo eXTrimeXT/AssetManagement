@@ -5,6 +5,10 @@ from typing import List, Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
+from datetime import datetime
+from app.scheduler.scheduler import scheduler
+from app.scheduler.jobs.check_start_and_finish_inventorization import create_inventory_sessions_job
+import uuid
 
 from app.database.connection import get_db
 from app.schemas.inventorization.InventorizationSchemas import (
@@ -16,7 +20,6 @@ from app.schemas.inventorization.InventorizationSchemas import (
     InventorizationSessionObj,
 )
 from app.database.inventorization.crud_inventorization import (
-    create_inventory_sessions,
     check_inventory_item,
     complete_inventory_session,
     get_inventory_sessions_list,
@@ -172,12 +175,6 @@ async def get_session_items(
         has_next=page < total_pages,
         has_previous=page > 1,
     )
-
-
-from datetime import datetime
-from app.scheduler.scheduler import scheduler
-from app.scheduler.jobs.check_start_and_finish_inventorization import create_inventory_sessions_job
-import uuid
 
 @router_inventorization.post(
     "/sessions/",

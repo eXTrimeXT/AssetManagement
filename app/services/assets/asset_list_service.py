@@ -488,10 +488,11 @@ def _apply_local_filters(
     if employee_id:
         emp_subq = (
             select(AssetAssignment.asset_id)
-            .where(AssetAssignment.employee_id == employee_id)
+            .where(
+                AssetAssignment.employee_id == employee_id,
+                AssetAssignment.end_date.is_(None)
+            )
         )
-        if only_my:
-            emp_subq = emp_subq.where(AssetAssignment.end_date.is_(None))
         query = query.where(Asset.asset_id.in_(emp_subq.scalar_subquery()))
 
     # cost_center_code (владелец)

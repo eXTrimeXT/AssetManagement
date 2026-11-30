@@ -2,8 +2,7 @@ import logging
 from datetime import datetime
 from sqlalchemy import update, select, func, distinct
 from app.database.connection import async_session
-from app.models.inventorization.Inventorization import InventorizationSession, InventorizationStatus, \
-    InventorizationItem
+from app.models.inventorization.Inventorization import InventorizationSession, InventorizationStatus, InventorizationItem
 from app.database.crud_notifications import notify_inventory_started
 from app.models.assets.AssetAssignment import AssetAssignment
 from app.database.inventorization.crud_inventorization import create_inventory_sessions

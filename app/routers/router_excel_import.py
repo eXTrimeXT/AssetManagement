@@ -9,7 +9,7 @@ import pandas as pd
 from fastapi import APIRouter, UploadFile, File, HTTPException, Depends, Response, Request, Form
 from sqlalchemy import select, or_
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.scheduler.scheduler import scheduler
+from app.scheduler.scheduler import async_scheduler
 
 from app.database.connection import get_db
 from app.database.assets.crud_asset import update_asset, create_asset
@@ -51,7 +51,7 @@ async def start_excel_import(
     with open(file_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
 
-    scheduler.add_job(
+    async_scheduler.add_job(
         func=process_excel_import_job,
         args=[task_id, file_path, allowed_cost_centers, current_user.employee_id, priority],
         id=f"import_{task_id}",
@@ -99,8 +99,8 @@ async def cancel_excel_import(
 
     # Удаляем задачу из планировщика APScheduler, если она там еще есть
     job_id = f"import_{task.task_id}"
-    if scheduler.get_job(job_id):
-        scheduler.remove_job(job_id)
+    if async_scheduler.get_job(job_id):
+        async_scheduler.remove_job(job_id)
         logger.info(f"[IMPORT JOB] Задача {task.task_id} принудительно удалена из планировщика")
 
     return {

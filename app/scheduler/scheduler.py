@@ -10,13 +10,13 @@ from app.scheduler.jobs.check_start_and_finish_inventorization import check_inve
 
 logger = logging.getLogger(__name__)
 
-scheduler = AsyncIOScheduler()
+async_scheduler = AsyncIOScheduler()
 
 def init_scheduler():
     """Инициализация планировщика"""
 
     # Запуск задачи проверки обслуживания активов
-    scheduler.add_job(
+    async_scheduler.add_job(
         check_service_assets,
         # trigger=CronTrigger(hour=9, minute=0),
         # для быстрой проверки
@@ -26,7 +26,7 @@ def init_scheduler():
     )
 
     # Запуск задачи проверки наличия активов
-    scheduler.add_job(
+    async_scheduler.add_job(
         check_have_assets,
         # trigger=CronTrigger(hour=9, minute=0),
         # для быстрой проверки
@@ -36,7 +36,7 @@ def init_scheduler():
     )
 
     # Запуск задачи проверки дат начала и окончания инвентаризации
-    scheduler.add_job(
+    async_scheduler.add_job(
         check_inventorization_dates,
         trigger=IntervalTrigger(minutes=2), # Проверка каждые N минут
         id="check_inventorization_dates",
@@ -46,7 +46,7 @@ def init_scheduler():
     )
 
     # 1С - синхронизация на 6:00
-    scheduler.add_job(
+    async_scheduler.add_job(
         func=sync_zup_data_job,
         trigger=CronTrigger(hour=6),
         id="sync_all_data",
@@ -64,11 +64,11 @@ def init_scheduler():
     #     max_instances=1 # Гарантирует, что новая задача не запустится, пока не закончится предыдущая
     # )
 
-    scheduler.start()
+    async_scheduler.start()
     logger.info("Планировщик запущен.")
 
 
 def shutdown_scheduler():
     """Остановка планировщика"""
-    scheduler.shutdown()
+    async_scheduler.shutdown()
     logger.info("Планировщик остановлен.")

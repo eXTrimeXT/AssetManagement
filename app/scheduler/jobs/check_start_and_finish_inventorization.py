@@ -3,7 +3,6 @@ from datetime import datetime
 from sqlalchemy import update, select, func, distinct
 from app.database.connection import async_session
 from app.database.crud_notifications import notify_inventory_started
-# from app.database.inventorization.crud_inventorization import create_inventory_sessions
 from app.models.assets.AssetAssignment import AssetAssignment
 from app.models.inventorization.Inventorization import InventorizationSession, InventorizationStatus, InventorizationItem
 
@@ -154,7 +153,7 @@ async def create_inventory_sessions_job(
     # === ЛОКАЛЬНЫЙ ИМПОРТ для разрыва циклической зависимости ===
     from app.database.inventorization.crud_inventorization import create_inventory_sessions
     # ============================================================
-    
+
     logger.info(
         f"[INVENTORY BACKGROUND] Запуск фонового создания сессий. "
         f"creator={creator_employee_id}, depts={department_codes}, "

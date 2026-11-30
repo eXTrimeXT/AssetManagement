@@ -12,21 +12,22 @@ from fastapi.responses import StreamingResponse
 
 from apscheduler.triggers.date import DateTrigger
 
-from app.scheduler import scheduler
+from app.scheduler.scheduler import async_scheduler
 # from app.scheduler.jobs.check_start_and_finish_inventorization import (
 #     start_inventory_session_job,
 #     complete_inventory_session_job
 # )
 
+from app.models.zup.employee import Employee
 from app.models.inventorization.Inventorization import InventorizationSession, InventorizationItem
 from app.models.assets.Asset import Asset
 from app.models.assets.AssetType import AssetType
 from app.models.assets.AssetAssignment import AssetAssignment
-from app.database.crud_notifications import notify_inventory_started, notify_inventory_completed
-from app.services.assets.asset_list_service import fetch_sap_materials, WITHOUT_TYPE_ASSET_ID
 from app.models.inventorization.Inventorization import InventorizationStatus
 from app.models.sap.SapDepartment import SapDepartment
 from app.models.sap.SapMaterialClass import SapMaterialClass
+from app.database.crud_notifications import notify_inventory_started, notify_inventory_completed
+from app.services.assets.asset_list_service import fetch_sap_materials, WITHOUT_TYPE_ASSET_ID
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +57,6 @@ async def get_inventory_session_by_id(db: AsyncSession, session_id: int) -> Opti
     )
     return result.scalar_one_or_none()
 
-from app.models.zup.employee import Employee  # Добавьте в импорты в начале файла
-
-from app.models.zup.employee import Employee  # Добавьте в импорты в начале файла
-from sqlalchemy import or_  # Если еще не импортирован
 
 async def get_inventory_sessions_list(
         db: AsyncSession,
@@ -550,7 +547,7 @@ async def _create_single_inventory_session(
     now = datetime.now()
     if start_date and start_date > now and initial_status == InventorizationStatus.PENDING:
         job_id_start = f"inventory_start_{session.session_id}"
-        scheduler.add_job(
+        async_scheduler.add_job(
             start_inventory_session_job,
             trigger=DateTrigger(run_date=start_date),
             args=[session.session_id],
@@ -561,7 +558,7 @@ async def _create_single_inventory_session(
 
     if end_date and end_date > now:
         job_id_end = f"inventory_end_{session.session_id}"
-        scheduler.add_job(
+        async_scheduler.add_job(
             complete_inventory_session_job,
             trigger=DateTrigger(run_date=end_date),
             args=[session.session_id],
@@ -814,12 +811,12 @@ async def delete_inventorization_session(db: AsyncSession, session_id: int) -> O
     job_id_start = f"inventory_start_{session_id}"
     job_id_end = f"inventory_end_{session_id}"
 
-    if scheduler.get_job(job_id_start):
-        scheduler.remove_job(job_id_start)
+    if async_scheduler.get_job(job_id_start):
+        async_scheduler.remove_job(job_id_start)
         logger.info(f"[INVENTORY SCHEDULER] Удалена задача запуска сессии {session_id}")
 
-    if scheduler.get_job(job_id_end):
-        scheduler.remove_job(job_id_end)
+    if async_scheduler.get_job(job_id_end):
+        async_scheduler.remove_job(job_id_end)
         logger.info(f"[INVENTORY SCHEDULER] Удалена задача завершения сессии {session_id}")
 
 

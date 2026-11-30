@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 from datetime import datetime
-from app.scheduler.scheduler import scheduler
+from app.scheduler.scheduler import async_scheduler
 from app.scheduler.jobs.check_start_and_finish_inventorization import create_inventory_sessions_job
 import uuid
 
@@ -217,7 +217,7 @@ async def start_session(
     job_id = f"create_inventory_{uuid.uuid4().hex[:12]}"
 
     # Добавляем задачу в планировщик для немедленного выполнения
-    scheduler.add_job(
+    async_scheduler.add_job(
         create_inventory_sessions_job,
         trigger="date",  # Однократный запуск
         run_date=datetime.now(),

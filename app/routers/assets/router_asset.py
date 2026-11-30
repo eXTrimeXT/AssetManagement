@@ -98,7 +98,7 @@ async def create_asset_endpoint(
 )
 async def get_assets(
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(50, ge=1, le=100, description="Размер страницы"),
+        page_size: int = Query(100, ge=1, le=100, description="Размер страницы"),
         name: Optional[str] = Query(None, description="Поиск по названию актива"),
         asset_id: Optional[int] = Query(None, description="Поиск по asset_id (one Local DB)"),
         material_id: Optional[str] = Query(None, description="Поиск по material_id (one SAP)"),

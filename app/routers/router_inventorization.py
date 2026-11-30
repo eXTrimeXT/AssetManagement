@@ -1,4 +1,5 @@
 import math
+from datetime import date
 from typing import List, Optional, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -31,43 +32,94 @@ from app.schemas.PaginationResponse import PaginatedResponse
 
 router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inventorization"])
 
-from datetime import datetime
 
 @router_inventorization.get(
     "/sessions/",
     summary="Получить список сессий инвентаризации с пагинацией и фильтрами",
     description=(
             "RU: Возвращает пагинированный список сессий инвентаризации с поддержкой "
-            "фильтрации по статусу, департаменту, типу актива, классу материала, "
-            "имени создателя и диапазону дат.\n\n"
-            "EN: Returns a paginated list of inventory sessions with filtering support "
-            "by status, department, asset type, material class, creator name, and date range."
+            "фильтрации по статусу, департаментам, типам активов, классам материалов, "
+            "имени создателя и диапазонам дат.\n\n"
+            "Мультивыбор по департаментам, типам и классам передается через разделитель ';'. "
+            "Пример: department_codes=RU01050020;RU01050021\n\n"
+            "EN: Returns a paginated list of inventory sessions with filtering support. "
+            "Multi-select for departments, types and classes uses ';' as separator."
     )
 )
 async def get_sessions(
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
         page_size: int = Query(50, ge=1, le=200, description="Размер страницы"),
-        status: Optional[str] = Query(None, description="Фильтр по статусу (pending, in_progress, completed)"),
-        department_code: Optional[str] = Query(None, description="Фильтр по коду департамента (например, RU01050020)"),
-        asset_type_id: Optional[int] = Query(None, description="Фильтр по ID типа актива"),
-        material_class: Optional[str] = Query(None, description="Фильтр по коду класса материала (поиск по подстроке)"),
-        creator_name_like: Optional[str] = Query(None, description="Поиск по ФИО создателя (частичное совпадение)"),
-        date_from: Optional[datetime] = Query(None, description="Сессии, начавшиеся не раньше этой даты"),
-        date_to: Optional[datetime] = Query(None, description="Сессии, начавшиеся не позже этой даты"),
+        status: Optional[Literal["pending", "in_progress", "completed"]] = Query(
+            None,
+            description="Фильтр по статусу: pending (ожидает), in_progress (в работе), completed (завершена)"
+        ),
+        department_codes: Optional[str] = Query(
+            None,
+            description="Мультивыбор кодов департаментов через ';'. Пример: RU01050020;RU01050021"
+        ),
+        asset_type_ids: Optional[str] = Query(
+            None,
+            description="Мультивыбор ID типов активов через ';'. Пример: 1;2;3"
+        ),
+        material_classes: Optional[str] = Query(
+            None,
+            description="Мультивыбор кодов классов материалов через ';'. Пример: R1006000;R1011000"
+        ),
+        creator_name_like: Optional[str] = Query(
+            None,
+            description="Поиск по ФИО создателя (частичное совпадение)"
+        ),
+        start_date_from: Optional[date] = Query(
+            None,
+            description="Сессии, начавшиеся не раньше этой даты (YYYY-MM-DD)"
+        ),
+        start_date_to: Optional[date] = Query(
+            None,
+            description="Сессии, начавшиеся не позже этой даты (YYYY-MM-DD)"
+        ),
+        end_date_from: Optional[date] = Query(
+            None,
+            description="Сессии, заканчивающиеся не раньше этой даты (YYYY-MM-DD)"
+        ),
+        end_date_to: Optional[date] = Query(
+            None,
+            description="Сессии, заканчивающиеся не позже этой даты (YYYY-MM-DD)"
+        ),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user)
 ):
+    # Парсим мультивыборные строки в списки
+    dept_codes_list = None
+    if department_codes:
+        dept_codes_list = [c.strip().upper() for c in department_codes.split(";") if c.strip()]
+
+    type_ids_list = None
+    if asset_type_ids:
+        try:
+            type_ids_list = [int(t.strip()) for t in asset_type_ids.split(";") if t.strip()]
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="asset_type_ids должен содержать только числа, разделенные ';'"
+            )
+
+    classes_list = None
+    if material_classes:
+        classes_list = [c.strip() for c in material_classes.split(";") if c.strip()]
+
     result = await get_inventory_sessions_list(
         db=db,
         page=page,
         page_size=page_size,
         status=status,
-        department_code=department_code,
-        asset_type_id=asset_type_id,
-        material_class=material_class,
+        department_codes=dept_codes_list,
+        asset_type_ids=type_ids_list,
+        material_classes=classes_list,
         creator_name_like=creator_name_like,
-        date_from=date_from,
-        date_to=date_to,
+        start_date_from=start_date_from,
+        start_date_to=start_date_to,
+        end_date_from=end_date_from,
+        end_date_to=end_date_to,
     )
     return PaginatedResponse(**result)
 
@@ -90,7 +142,7 @@ async def get_sessions(
 async def get_session_items(
         session_id: int,
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(50, ge=1, le=200, description="Размер страницы"),
+        page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
         material_id: Optional[str] = Query(None, description="Поиск по номеру основного средства"),
         name: Optional[str] = Query(None, description="Поиск по имени"),
         serial_number: Optional[str] = Query(None, description="Поиск по серийному номеру"),

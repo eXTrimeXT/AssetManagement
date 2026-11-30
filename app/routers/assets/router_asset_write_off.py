@@ -125,7 +125,7 @@ async def list_write_offs(
         status: Optional[str] = Query(None, description="Фильтр по статусу"),
         asset_id: Optional[int] = Query(None, description="Фильтр по активу"),
         page: int = Query(1, ge=1),
-        page_size: int = Query(50, ge=1, le=100),
+        page_size: int = Query(100, ge=1, le=100),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
 ):

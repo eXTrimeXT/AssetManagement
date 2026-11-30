@@ -694,7 +694,7 @@ async def cancel_asset_transfer(
 async def get_transfers_list(
         db: AsyncSession,
         page: int = 1,
-        page_size: int = 50,
+        page_size: int = 100,
         asset_id: Optional[int] = None,
         initiator_id: Optional[str] = None,
         target_employee_id: Optional[str] = None,

@@ -1,5 +1,5 @@
 import io
-from datetime import datetime
+from datetime import datetime, date
 from typing import Optional, Sequence, Tuple, List
 
 import logging
@@ -57,34 +57,43 @@ async def get_inventory_session_by_id(db: AsyncSession, session_id: int) -> Opti
 
 from app.models.zup.employee import Employee  # Добавьте в импорты в начале файла
 
+from app.models.zup.employee import Employee  # Добавьте в импорты в начале файла
+from sqlalchemy import or_  # Если еще не импортирован
+
 async def get_inventory_sessions_list(
         db: AsyncSession,
         page: int = 1,
-        page_size: int = 50,
+        page_size: int = 100,
         status: Optional[str] = None,
-        department_code: Optional[str] = None,
-        asset_type_id: Optional[int] = None,
-        material_class: Optional[str] = None,
+        department_codes: Optional[List[str]] = None,
+        asset_type_ids: Optional[List[int]] = None,
+        material_classes: Optional[List[str]] = None,
         creator_name_like: Optional[str] = None,
-        date_from: Optional[datetime] = None,
-        date_to: Optional[datetime] = None,
+        start_date_from: Optional[date] = None,
+        start_date_to: Optional[date] = None,
+        end_date_from: Optional[date] = None,
+        end_date_to: Optional[date] = None,
 ) -> dict:
     """
     Получить пагинированный список сессий инвентаризации с фильтрами.
 
+    :param db: Подключение к БД
+    :param page: Номер страницы
+    :param page_size: Размер страницы
     :param status: Фильтр по статусу (pending, in_progress, completed)
-    :param department_code: Фильтр по коду департамента (точное совпадение)
-    :param asset_type_id: Фильтр по ID типа актива
-    :param material_class: Фильтр по коду класса материала (поиск по подстроке в asset_type_name)
+    :param department_codes: Список кодов департаментов (мультивыбор)
+    :param asset_type_ids: Список ID типов активов (мультивыбор)
+    :param material_classes: Список кодов классов материалов (мультивыбор, поиск по подстроке)
     :param creator_name_like: Поиск по ФИО создателя (частичное совпадение)
-    :param date_from: Сессии, начавшиеся не раньше этой даты
-    :param date_to: Сессии, начавшиеся не позже этой даты
+    :param start_date_from: Сессии, начавшиеся не раньше этой даты
+    :param start_date_to: Сессии, начавшиеся не позже этой даты
+    :param end_date_from: Сессии, заканчивающиеся не раньше этой даты
+    :param end_date_to: Сессии, заканчивающиеся не позже этой даты
     """
     # Базовый запрос с JOIN для имени создателя
     query = (
         select(
             InventorizationSession,
-            # Вычисляем полное имя создателя через конкатенацию
             func.concat_ws(
                 ' ',
                 Employee.last_name,
@@ -101,24 +110,25 @@ async def get_inventory_sessions_list(
     if status:
         query = query.where(InventorizationSession.status == status)
 
-    # Фильтр по департаменту (точное совпадение)
-    if department_code:
-        query = query.where(InventorizationSession.department_codes == department_code.upper())
+    # Мультивыбор по департаментам (точное совпадение с одним из)
+    if department_codes:
+        query = query.where(InventorizationSession.department_codes.in_(department_codes))
 
-    # Фильтр по типу актива
-    if asset_type_id is not None:
-        query = query.where(InventorizationSession.asset_type_id == asset_type_id)
+    # Мультивыбор по типам активов
+    if asset_type_ids:
+        query = query.where(InventorizationSession.asset_type_id.in_(asset_type_ids))
 
-    # Фильтр по классу материала (поиск по подстроке в asset_type_name,
-    # т.к. класс хранится в строке вида "Класс: R1006000")
-    if material_class:
-        query = query.where(
-            InventorizationSession.asset_type_name.ilike(f"%{material_class}%")
-        )
+    # Мультивыбор по классам материалов (поиск по подстроке в asset_type_name)
+    # Класс хранится в строке вида "Класс: R1006000", поэтому ищем через OR
+    if material_classes:
+        class_conditions = [
+            InventorizationSession.asset_type_name.ilike(f"%{mc}%")
+            for mc in material_classes
+        ]
+        query = query.where(or_(*class_conditions))
 
     # Фильтр по имени создателя (частичное совпадение)
     if creator_name_like:
-        # Ищем по любому из полей ФИО
         search_pattern = f"%{creator_name_like}%"
         query = query.where(
             or_(
@@ -135,10 +145,16 @@ async def get_inventory_sessions_list(
         )
 
     # Фильтр по диапазону дат начала
-    if date_from:
-        query = query.where(InventorizationSession.start_date >= date_from)
-    if date_to:
-        query = query.where(InventorizationSession.start_date <= date_to)
+    if start_date_from:
+        query = query.where(InventorizationSession.start_date >= start_date_from)
+    if start_date_to:
+        query = query.where(InventorizationSession.start_date <= start_date_to)
+
+    # Фильтр по диапазону дат окончания
+    if end_date_from:
+        query = query.where(InventorizationSession.end_date >= end_date_from)
+    if end_date_to:
+        query = query.where(InventorizationSession.end_date <= end_date_to)
 
     # === ПОДСЧЕТ ОБЩЕГО КОЛИЧЕСТВА ===
     count_query = select(func.count()).select_from(query.subquery())
@@ -157,7 +173,7 @@ async def get_inventory_sessions_list(
     result = await db.execute(query)
     rows = result.all()
 
-    # === ФОРМИРОВАНИЕ ОТВЕТА (СЛОВАРИ ДЛЯ ИЗБЕЖАНИЯ MissingGreenlet) ===
+    # === ФОРМИРОВАНИЕ ОТВЕТА ===
     status_map = {
         "pending": "Ожидает начала",
         "in_progress": "В работе",
@@ -166,8 +182,8 @@ async def get_inventory_sessions_list(
 
     sessions_data = []
     for row in rows:
-        session = row[0]  # InventorizationSession
-        creator_full_name = row[1]  # Вычисленное полное имя
+        session = row[0]
+        creator_full_name = row[1]
 
         sessions_data.append({
             "session_id": session.session_id,
@@ -200,7 +216,7 @@ async def get_inventory_items_by_session_id(
         db: AsyncSession,
         session_id: int,
         page: int = 1,
-        page_size: int = 50,
+        page_size: int = 100,
         material_id: Optional[str] = None,
         name: Optional[str] = None,
         serial_number: Optional[str] = None,

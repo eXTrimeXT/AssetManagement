@@ -39,7 +39,7 @@ router_asset_transfer = APIRouter(prefix="/assets/transfers", tags=["Asset Trans
 )
 async def get_transfers(
         page: int = Query(1, ge=1),
-        page_size: int = Query(50, ge=1, le=100),
+        page_size: int = Query(100, ge=1, le=100),
         asset_id: Optional[int] = Query(None),
         initiator_id: Optional[str] = Query(None),
         target_employee_id: Optional[str] = Query(None),

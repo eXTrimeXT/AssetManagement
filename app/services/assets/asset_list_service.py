@@ -59,7 +59,7 @@ def _normalize_employee_id(raw: Any) -> Optional[str]:
 async def get_assets_list_with_sap(
         db: AsyncSession,
         page: int = 1,
-        page_size: int = 50,
+        page_size: int = 100,
         asset_id: Optional[int] = None,
         material_id: Optional[str] = None,
         name: Optional[str] = None,

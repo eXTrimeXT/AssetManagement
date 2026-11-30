@@ -132,7 +132,7 @@ async def endpoint_get_confirmations_list(
         only_my: Optional[bool] = Query(False, description="Показать только мои подтверждения"),
         employee_id: Optional[str] = Query(None, description="Фильтр по табельному номеру сотрудника"),
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(50, ge=1, le=200, description="Размер страницы"),
+        page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user)
 ):

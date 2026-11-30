@@ -174,48 +174,75 @@ async def get_session_items(
     )
 
 
+from datetime import datetime
+from app.scheduler.scheduler import scheduler
+from app.scheduler.jobs.check_start_and_finish_inventorization import create_inventory_sessions_job
+import uuid
+
 @router_inventorization.post(
     "/sessions/",
-    response_model=List[InventorizationSessionResponse],
-    summary="Создать сессию инвентаризации / Create Inventory Session",
+    summary="Запустить создание сессий инвентаризации (фоновая задача)",
     description=(
-            "RU: Создает одну или несколько сессий инвентаризации на основе указанных параметров: "
-            "типов активов (`asset_type_ids`), кодов подразделений (`department_codes`), "
-            "классов материалов (`material_classes`) и диапазона дат. "
-            "Если по указанным параметрам не найдено ни одного актива — возвращается ошибка 400. "
+            "RU: Запускает фоновую задачу создания одной или нескольких сессий инвентаризации "
+            "на основе указанных параметров. Возвращает ID задачи для отслеживания. "
             "Требуется авторизация пользователя.\n\n"
-            "EN: Creates one or more inventory sessions based on the specified parameters: "
-            "asset types (`asset_type_ids`), department codes (`department_codes`), "
-            "material classes (`material_classes`), and date range. "
-            "If no assets are found for the specified parameters, a 400 error is returned. "
-            "User authorization is required."
+            "EN: Starts a background task for creating inventory sessions. "
+            "Returns a job ID for tracking. User authorization is required."
     )
 )
 async def start_session(
         data: InventorizationSessionObj,
-        db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user)
 ):
     if not data.obj:
         raise HTTPException(status_code=400, detail="Тело запроса пустое")
 
-    sessions = await create_inventory_sessions(
-        db=db,
-        asset_type_ids=data.obj.asset_type_ids,
-        department_codes=data.obj.department_codes,
-        material_classes=data.obj.material_classes,
-        creator_employee_id=current_user.employee_id,
-        start_date=data.obj.start_date,
-        end_date=data.obj.end_date
-    )
-
-    if not sessions:
+    # Валидация параметров (те же проверки, что и в CRUD)
+    if not data.obj.asset_type_ids and not data.obj.department_codes and not data.obj.material_classes:
         raise HTTPException(
             status_code=400,
-            detail="По указанным параметрам не найдено ни одного актива. Сессии не созданы."
+            detail="Необходимо указать хотя бы один из параметров: asset_type_ids, department_codes или material_classes!"
         )
 
-    return sessions
+    if data.obj.start_date is None or data.obj.end_date is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Необходимо указать как дату начала, так и дату окончания сессии."
+        )
+
+    if data.obj.start_date > data.obj.end_date:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Дата начала ({data.obj.start_date}) не может быть позже даты окончания ({data.obj.end_date})."
+        )
+
+    # Генерируем уникальный ID для задачи
+    job_id = f"create_inventory_{uuid.uuid4().hex[:12]}"
+
+    # Добавляем задачу в планировщик для немедленного выполнения
+    scheduler.add_job(
+        create_inventory_sessions_job,
+        trigger="date",  # Однократный запуск
+        run_date=datetime.now(),
+        kwargs={
+            "asset_type_ids": data.obj.asset_type_ids,
+            "department_codes": data.obj.department_codes,
+            "material_classes": data.obj.material_classes,
+            "creator_employee_id": current_user.employee_id,
+            "start_date": data.obj.start_date,
+            "end_date": data.obj.end_date,
+        },
+        id=job_id,
+        name=f"Create inventory sessions by {current_user.employee_id}",
+        replace_existing=True,
+    )
+
+    return {
+        "success": True,
+        "message": "Создание сессий инвентаризации запущено в фоновом режиме. Результаты будут доступны в списке сессий после завершения.",
+        "job_id": job_id,
+        "creator_employee_id": current_user.employee_id,
+    }
 
 
 @router_inventorization.post(

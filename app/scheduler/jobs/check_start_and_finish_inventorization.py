@@ -1,10 +1,12 @@
 import logging
+from datetime import datetime
 from sqlalchemy import update, select, func, distinct
 from app.database.connection import async_session
 from app.models.inventorization.Inventorization import InventorizationSession, InventorizationStatus, \
     InventorizationItem
 from app.database.crud_notifications import notify_inventory_started
 from app.models.assets.AssetAssignment import AssetAssignment
+from app.database.inventorization.crud_inventorization import create_inventory_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -136,3 +138,50 @@ async def complete_inventory_session_job(session_id: int):
             logger.info(f"[INVENTORY SCHEDULER] Сессия {session_id} автоматически переведена в статус COMPLETED")
     except Exception as e:
         logger.error(f"[INVENTORY SCHEDULER] Ошибка при завершении сессии {session_id}: {e}", exc_info=True)
+
+
+async def create_inventory_sessions_job(
+        asset_type_ids: list = None,
+        department_codes: list = None,
+        material_classes: list = None,
+        creator_employee_id: str = None,
+        start_date: datetime = None,
+        end_date: datetime = None,
+):
+    """
+    Фоновая задача для создания сессий инвентаризации.
+    Запускается планировщиком вместо прямого вызова из HTTP-запроса.
+    """
+    logger.info(
+        f"[INVENTORY BACKGROUND] Запуск фонового создания сессий. "
+        f"creator={creator_employee_id}, depts={department_codes}, "
+        f"types={asset_type_ids}, classes={material_classes}"
+    )
+
+    try:
+        async with async_session() as db:
+            result = await create_inventory_sessions(
+                db=db,
+                asset_type_ids=asset_type_ids,
+                department_codes=department_codes,
+                material_classes=material_classes,
+                creator_employee_id=creator_employee_id,
+                start_date=start_date,
+                end_date=end_date,
+            )
+
+            if result:
+                logger.info(
+                    f"[INVENTORY BACKGROUND] Успешно создано {len(result)} сессий инвентаризации "
+                    f"пользователем {creator_employee_id}"
+                )
+            else:
+                logger.warning(
+                    f"[INVENTORY BACKGROUND] Не удалось создать ни одной сессии "
+                    f"по указанным параметрам (creator={creator_employee_id})"
+                )
+    except Exception as e:
+        logger.error(
+            f"[INVENTORY BACKGROUND] Критическая ошибка при фоновом создании сессий: {e}",
+            exc_info=True
+        )

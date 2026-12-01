@@ -1,6 +1,275 @@
+# import logging
+# from fastapi import HTTPException, Request
+# from typing import List, Optional, Literal
+# from sqlalchemy.ext.asyncio import AsyncSession
+#
+# from app.services.auth.auth_service import (
+#     get_user_permissions_from_token,
+#     get_token_from_request,
+#     get_user_from_token,
+#     check_assets_is_admin,
+#     get_departments_permission_from_token
+# )
+#
+# from app.database.assets import get_asset_type_by_id
+#
+# logger = logging.getLogger(__name__)
+#
+# # Тип актива "Без типа" — виртуальный, права на него не выдаются.
+# # Все авторизованные пользователи видят такие активы без проверки прав.
+# WITHOUT_TYPE_EN_NAME = "without_type"
+#
+# # Вспомогательная функция — проверка прав по asset_type_id напрямую
+# async def check_asset_permission(
+#         db: AsyncSession,
+#         request: Request,
+#         asset_type_id: int | None,
+#         action: str
+# ) -> None:
+#     """Проверка права на тип актива напрямую через asset_type_id."""
+#     if asset_type_id is None or asset_type_id == 0:
+#         return
+#     asset_type = await get_asset_type_by_id(db, asset_type_id)
+#     if not asset_type:
+#         raise HTTPException(status_code=404, detail="Тип актива не найден")
+#     has_perm = await check_permission(request, asset_type.en_name, action)
+#     if not has_perm:
+#         raise HTTPException(
+#             status_code=403,
+#             detail=f"Нет права '{action}' на тип актива '{asset_type.en_name}'"
+#         )
+#
+# async def check_cost_center_permission(
+#         request: Request,
+#         cost_center_code: Optional[str],
+#         action: Literal["read", "write"]
+# ) -> None:
+#     """
+#     Проверяет право на конкретный cost_center_code (department_code) из токена.
+#     Поддерживает множественные значения, разделенные точкой с запятой (напр. "RU1; RU2").
+#     Доступ разрешается, если у пользователя есть право хотя бы на один из указанных кодов.
+#     """
+#     if not cost_center_code or not str(cost_center_code).strip():
+#         return  # Если код не указан, пропускаем проверку (или можно raise HTTPException, если это обязательно)
+#
+#     token = await get_token_from_request(request)
+#
+#     # Админы имеют полный доступ
+#     if check_assets_is_admin(token):
+#         return
+#
+#     permissions = get_departments_permission_from_token(token)
+#     if not permissions:
+#         raise HTTPException(status_code=403, detail="Права департаментов не найдены в токене")
+#
+#     # Парсим входящий cost_center_code: разбиваем по ';' и чистим от пробелов
+#     # Пример: "RU1; RU2" -> ["RU1", "RU2"]
+#     target_codes = [code.strip().upper() for code in str(cost_center_code).split(';') if code.strip()]
+#
+#     if not target_codes:
+#         return
+#
+#     # Собираем множество (set) всех кодов департаментов, на которые у пользователя есть нужное право
+#     user_permitted_codes = set()
+#     for perm in permissions:
+#         perm_code = str(perm.get("department_code", "")).strip().upper()
+#         if perm.get(action, False) and perm_code:
+#             user_permitted_codes.add(perm_code)
+#
+#     # Проверяем пересечение множеств: есть ли хотя бы один код из target_codes в user_permitted_codes
+#     has_access = bool(set(target_codes) & user_permitted_codes)
+#
+#     if not has_access:
+#         action_ru = "чтение" if action == "read" else "изменение/создание"
+#         raise HTTPException(
+#             status_code=403,
+#             detail=f"Нет права на {action_ru} активов для департаментов: '{cost_center_code}'"
+#         )
+#
+# def _is_public_resource(resource: str | None) -> bool:
+#     """Ресурсы, доступные всем авторизованным пользователям без проверки прав."""
+#     if not resource:
+#         return False
+#     return resource.strip().lower() == WITHOUT_TYPE_EN_NAME.lower()
+#
+# async def check_permission(
+#         request: Request,
+#         resource: str,
+#         action: str
+# ) -> bool:
+#     """
+#     Проверяет наличие права на конкретный ресурс из JWT-токена.
+#
+#     Args:
+#         request: HTTP запрос
+#         resource: Название ресурса (например, "computer", "supplies")
+#         action: Действие ("read" или "write")
+#
+#     Returns:
+#         True если право есть, False если нет
+#     """
+#     try:
+#         token = await get_token_from_request(request)
+#
+#         # Проверяем права админа
+#         is_assets_admin = check_assets_is_admin(token)
+#         if is_assets_admin:
+#             return True
+#
+#         # "Без типа" — публичный ресурс, права не требуются
+#         if _is_public_resource(resource):
+#             return True
+#
+#         # Получаем права из токена
+#         permissions = get_user_permissions_from_token(token)
+#         if not permissions:
+#             logger.warning("Права не найдены в токене")
+#             return False
+#
+#         # Проверяем наличие права на конкретный ресурс
+#         resource_perms = permissions.get(resource, {})
+#         has_permission = resource_perms.get(action, False)
+#
+#         if not has_permission:
+#             user_data = get_user_from_token(token)
+#             logger.debug(f"Пользователь {user_data.login} не имеет права {action} на {resource}")
+#
+#         return has_permission
+#
+#     except Exception as e:
+#         logger.error(f"Ошибка проверки прав: {e}")
+#         return False
+#
+# async def check_any_permission(
+#         request: Request,
+#         action: str
+# ) -> bool:
+#     """
+#     Проверяет наличие права на ЛЮБОЙ тип актива из JWT-токена.
+#     Исключает 'users' из проверки.
+#     """
+#     try:
+#         token = await get_token_from_request(request)
+#
+#         # Проверяем права админа
+#         is_assets_admin = check_assets_is_admin(token)
+#         if is_assets_admin:
+#             return True
+#
+#         # Получаем права из токена
+#         permissions = get_user_permissions_from_token(token)
+#         if not permissions:
+#             return False
+#
+#         # Проверяем через цикл — есть ли право хотя бы на один тип (кроме users)
+#         for resource, perms in permissions.items():
+#             if resource == "users":
+#                 continue
+#             if _is_public_resource(resource):
+#                 continue  # "Без типа" не даёт права
+#             if perms.get(action, False):
+#                 return True
+#
+#         return False
+#
+#     except Exception as e:
+#         logger.error(f"Ошибка проверки прав: {e}")
+#         return False
+#
+# def require_permission(resource: str = None, action: str = "read"):
+#     """
+#     Зависимость для проверки права на ресурс.
+#     Если resource не указан — проверяет наличие права на ЛЮБОЙ тип актива.
+#     """
+#     async def dependency(request: Request):
+#         if resource is None:
+#             has_perm = await check_any_permission(request, action)
+#             if not has_perm:
+#                 raise HTTPException(
+#                     status_code=403,
+#                     detail=f"Нет права '{action}' ни на один тип актива"
+#                 )
+#         else:
+#             has_perm = await check_permission(request, resource, action)
+#             if not has_perm:
+#                 raise HTTPException(
+#                     status_code=403,
+#                     detail=f"Нет права '{action}' на ресурс '{resource}'"
+#                 )
+#
+#         # Возвращаем данные пользователя
+#         token = await get_token_from_request(request)
+#         user_data = get_user_from_token(token)
+#         return user_data
+#
+#     return dependency
+#
+# def require_any_permission(action: str, resources: List[str] = None):
+#     """
+#     Проверяет наличие права на ЛЮБОЙ из указанных ресурсов.
+#     """
+#     async def dependency(request: Request):
+#         token = await get_token_from_request(request)
+#         user_data = get_user_from_token(token)
+#
+#         # Проверяем права админа
+#         is_assets_admin = check_assets_is_admin(token)
+#         if is_assets_admin:
+#             return True
+#
+#         # # Получаем права из токена
+#         permissions = get_user_permissions_from_token(token)
+#         if not permissions:
+#             raise HTTPException(status_code=403, detail="Права не найдены")
+#
+#         if resources is None:
+#             check_resources = [k for k in permissions.keys() if k != "users"]
+#         else:
+#             check_resources = resources
+#
+#         for resource in check_resources:
+#             resource_perms = permissions.get(resource, {})
+#             if resource_perms.get(action, False):
+#                 return user_data
+#
+#         raise HTTPException(
+#             status_code=403,
+#             detail=f"Нет права '{action}' ни на один из ресурсов"
+#         )
+#
+#     return dependency
+#
+# async def get_accessible_asset_types(request: Request) -> List[str]:
+#     """
+#     Возвращает список типов активов, на которые у пользователя есть право read.
+#     """
+#     token = await get_token_from_request(request)
+#
+#     # Проверяем права админа
+#     is_assets_admin = check_assets_is_admin(token)
+#     if is_assets_admin:
+#         return ["*"]
+#
+#     # # Получаем права из токена
+#     permissions = get_user_permissions_from_token(token)
+#     if not permissions:
+#         return []
+#
+#     accessible_types = []
+#     for resource, perms in permissions.items():
+#         if resource == "users":
+#             continue
+#         if perms.get("read", False):
+#             accessible_types.append(resource)
+#
+#     # "Без типа" доступен всем авторизованным
+#     accessible_types.append(WITHOUT_TYPE_EN_NAME)
+#     return accessible_types
+
 import logging
 from fastapi import HTTPException, Request
-from typing import List, Optional, Literal
+from typing import List, Optional, Literal, Set
+from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.auth.auth_service import (
@@ -8,30 +277,37 @@ from app.services.auth.auth_service import (
     get_token_from_request,
     get_user_from_token,
     check_assets_is_admin,
-    get_departments_permission_from_token
 )
-
 from app.database.assets import get_asset_type_by_id
+from app.database.zup.crud_zup_departments import get_hierarchy_departments
+from app.models.sap.SapDepartment import SapDepartment
 
 logger = logging.getLogger(__name__)
 
-# Тип актива "Без типа" — виртуальный, права на него не выдаются.
-# Все авторизованные пользователи видят такие активы без проверки прав.
 WITHOUT_TYPE_EN_NAME = "without_type"
 
-# Вспомогательная функция — проверка прав по asset_type_id напрямую
+# ==============================================================================
+# ЕДИНЫЙ МОДУЛЬ УПРАВЛЕНИЯ ПРАВАМИ (PERMISSION MANAGER)
+# ==============================================================================
+
+# -----------------------------------------------------------------------------
+# 1. ПРАВА НА ТИПЫ АКТИВОВ (Asset Type Permissions)
+# -----------------------------------------------------------------------------
+
 async def check_asset_permission(
         db: AsyncSession,
         request: Request,
-        asset_type_id: int | None,
-        action: str
+        asset_type_id: Optional[int],
+        action: Literal["read", "write"]
 ) -> None:
-    """Проверка права на тип актива напрямую через asset_type_id."""
+    """Проверяет право на тип актива напрямую через asset_type_id."""
     if asset_type_id is None or asset_type_id == 0:
         return
+
     asset_type = await get_asset_type_by_id(db, asset_type_id)
     if not asset_type:
         raise HTTPException(status_code=404, detail="Тип актива не найден")
+
     has_perm = await check_permission(request, asset_type.en_name, action)
     if not has_perm:
         raise HTTPException(
@@ -39,229 +315,193 @@ async def check_asset_permission(
             detail=f"Нет права '{action}' на тип актива '{asset_type.en_name}'"
         )
 
-async def check_cost_center_permission(
-        request: Request,
-        cost_center_code: Optional[str],
-        action: Literal["read", "write"]
-) -> None:
-    """
-    Проверяет право на конкретный cost_center_code (department_code) из токена.
-    Поддерживает множественные значения, разделенные точкой с запятой (напр. "RU1; RU2").
-    Доступ разрешается, если у пользователя есть право хотя бы на один из указанных кодов.
-    """
-    if not cost_center_code or not str(cost_center_code).strip():
-        return  # Если код не указан, пропускаем проверку (или можно raise HTTPException, если это обязательно)
-
-    token = await get_token_from_request(request)
-
-    # Админы имеют полный доступ
-    if check_assets_is_admin(token):
-        return
-
-    permissions = get_departments_permission_from_token(token)
-    if not permissions:
-        raise HTTPException(status_code=403, detail="Права департаментов не найдены в токене")
-
-    # Парсим входящий cost_center_code: разбиваем по ';' и чистим от пробелов
-    # Пример: "RU1; RU2" -> ["RU1", "RU2"]
-    target_codes = [code.strip().upper() for code in str(cost_center_code).split(';') if code.strip()]
-
-    if not target_codes:
-        return
-
-    # Собираем множество (set) всех кодов департаментов, на которые у пользователя есть нужное право
-    user_permitted_codes = set()
-    for perm in permissions:
-        perm_code = str(perm.get("department_code", "")).strip().upper()
-        if perm.get(action, False) and perm_code:
-            user_permitted_codes.add(perm_code)
-
-    # Проверяем пересечение множеств: есть ли хотя бы один код из target_codes в user_permitted_codes
-    has_access = bool(set(target_codes) & user_permitted_codes)
-
-    if not has_access:
-        action_ru = "чтение" if action == "read" else "изменение/создание"
-        raise HTTPException(
-            status_code=403,
-            detail=f"Нет права на {action_ru} активов для департаментов: '{cost_center_code}'"
-        )
-
-def _is_public_resource(resource: str | None) -> bool:
-    """Ресурсы, доступные всем авторизованным пользователям без проверки прав."""
-    if not resource:
-        return False
-    return resource.strip().lower() == WITHOUT_TYPE_EN_NAME.lower()
 
 async def check_permission(
         request: Request,
         resource: str,
-        action: str
+        action: Literal["read", "write"]
 ) -> bool:
-    """
-    Проверяет наличие права на конкретный ресурс из JWT-токена.
-
-    Args:
-        request: HTTP запрос
-        resource: Название ресурса (например, "computer", "supplies")
-        action: Действие ("read" или "write")
-
-    Returns:
-        True если право есть, False если нет
-    """
+    """Проверяет наличие права на конкретный ресурс из JWT-токена."""
     try:
         token = await get_token_from_request(request)
 
-        # Проверяем права админа
-        is_assets_admin = check_assets_is_admin(token)
-        if is_assets_admin:
+        if check_assets_is_admin(token):
             return True
 
-        # "Без типа" — публичный ресурс, права не требуются
-        if _is_public_resource(resource):
+        if resource and resource.strip().lower() == WITHOUT_TYPE_EN_NAME.lower():
             return True
 
-        # Получаем права из токена
         permissions = get_user_permissions_from_token(token)
         if not permissions:
             logger.warning("Права не найдены в токене")
             return False
 
-        # Проверяем наличие права на конкретный ресурс
         resource_perms = permissions.get(resource, {})
         has_permission = resource_perms.get(action, False)
 
         if not has_permission:
-            user_data = get_user_from_token(token)
-            logger.debug(f"Пользователь {user_data.login} не имеет права {action} на {resource}")
+            try:
+                user_data = get_user_from_token(token)
+                logger.debug(f"Пользователь {user_data.login} не имеет права {action} на {resource}")
+            except Exception:
+                pass
 
         return has_permission
 
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error(f"Ошибка проверки прав: {e}")
+        logger.error(f"Ошибка проверки прав на ресурс: {e}")
         return False
 
-async def check_any_permission(
+
+# -----------------------------------------------------------------------------
+# 2. ПРАВА НА ДЕПАРТАМЕНТЫ (Cost Center / Department Permissions)
+# -----------------------------------------------------------------------------
+
+async def get_permitted_department_identifiers(
+        db: AsyncSession,
+        department_guid: Optional[str] = None,
+        fallback_short_name: Optional[str] = None
+) -> Set[str]:
+    """
+    Возвращает множество допустимых идентификаторов (department_code И short_name),
+    на которые у пользователя есть доступ, исходя из полной иерархии
+    (группа -> раздел -> департамент -> общество).
+
+    Args:
+        db: Сессия БД
+        department_guid: GUID подразделения сотрудника (обычно группы)
+        fallback_short_name: Короткое имя департамента из токена (используется, если department_guid не передан)
+    """
+    # Получаем иерархию департаментов
+    hierarchy = None
+    if department_guid:
+        hierarchy = await get_hierarchy_departments(db, guid=department_guid)
+    elif fallback_short_name:
+        hierarchy = await get_hierarchy_departments(db, short_name=fallback_short_name)
+
+    if not hierarchy:
+        logger.warning(f"Иерархия департаментов не найдена для guid={department_guid}, short_name={fallback_short_name}")
+        return set()
+
+    # Собираем ВСЕ short_name из всех уровней иерархии
+    short_names = set()
+    for level in [hierarchy.society, hierarchy.department, hierarchy.division, hierarchy.group]:
+        if level and hasattr(level, "short_name") and level.short_name:
+            short_names.add(str(level.short_name).strip().upper())
+
+    if not short_names:
+        return set()
+
+    # Ищем соответствующие department_code в таблице SapDepartment (регистронезависимо)
+    upper_short_names_list = list(short_names)
+    query = select(SapDepartment.department_code).where(
+        func.upper(SapDepartment.department_shortname).in_(upper_short_names_list)
+    )
+    result = await db.execute(query)
+
+    permitted_identifiers = set()
+    for row in result.all():
+        if row[0] and str(row[0]).strip():
+            permitted_identifiers.add(str(row[0]).strip().upper())
+
+    # Добавляем сами short_name как допустимые идентификаторы
+    permitted_identifiers.update(short_names)
+
+    logger.debug(f"Разрешенные идентификаторы департаментов: {permitted_identifiers}")
+    return permitted_identifiers
+
+
+async def resolve_cost_center_filter(
+        db: AsyncSession,
         request: Request,
-        action: str
-) -> bool:
+        requested_codes: Optional[str],
+        action: Literal["read", "write"] = "read",
+        current_user=None
+) -> Optional[str]:
     """
-    Проверяет наличие права на ЛЮБОЙ тип актива из JWT-токена.
-    Исключает 'users' из проверки.
-    """
-    try:
-        token = await get_token_from_request(request)
-
-        # Проверяем права админа
-        is_assets_admin = check_assets_is_admin(token)
-        if is_assets_admin:
-            return True
-
-        # Получаем права из токена
-        permissions = get_user_permissions_from_token(token)
-        if not permissions:
-            return False
-
-        # Проверяем через цикл — есть ли право хотя бы на один тип (кроме users)
-        for resource, perms in permissions.items():
-            if resource == "users":
-                continue
-            if _is_public_resource(resource):
-                continue  # "Без типа" не даёт права
-            if perms.get(action, False):
-                return True
-
-        return False
-
-    except Exception as e:
-        logger.error(f"Ошибка проверки прав: {e}")
-        return False
-
-def require_permission(resource: str = None, action: str = "read"):
-    """
-    Зависимость для проверки права на ресурс.
-    Если resource не указан — проверяет наличие права на ЛЮБОЙ тип актива.
-    """
-    async def dependency(request: Request):
-        if resource is None:
-            has_perm = await check_any_permission(request, action)
-            if not has_perm:
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"Нет права '{action}' ни на один тип актива"
-                )
-        else:
-            has_perm = await check_permission(request, resource, action)
-            if not has_perm:
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"Нет права '{action}' на ресурс '{resource}'"
-                )
-
-        # Возвращаем данные пользователя
-        token = await get_token_from_request(request)
-        user_data = get_user_from_token(token)
-        return user_data
-
-    return dependency
-
-def require_any_permission(action: str, resources: List[str] = None):
-    """
-    Проверяет наличие права на ЛЮБОЙ из указанных ресурсов.
-    """
-    async def dependency(request: Request):
-        token = await get_token_from_request(request)
-        user_data = get_user_from_token(token)
-
-        # Проверяем права админа
-        is_assets_admin = check_assets_is_admin(token)
-        if is_assets_admin:
-            return True
-
-        # # Получаем права из токена
-        permissions = get_user_permissions_from_token(token)
-        if not permissions:
-            raise HTTPException(status_code=403, detail="Права не найдены")
-
-        if resources is None:
-            check_resources = [k for k in permissions.keys() if k != "users"]
-        else:
-            check_resources = resources
-
-        for resource in check_resources:
-            resource_perms = permissions.get(resource, {})
-            if resource_perms.get(action, False):
-                return user_data
-
-        raise HTTPException(
-            status_code=403,
-            detail=f"Нет права '{action}' ни на один из ресурсов"
-        )
-
-    return dependency
-
-async def get_accessible_asset_types(request: Request) -> List[str]:
-    """
-    Возвращает список типов активов, на которые у пользователя есть право read.
+    Проверяет и фильтрует запрошенные коды/названия департаментов на основе прав пользователя.
     """
     token = await get_token_from_request(request)
 
-    # Проверяем права админа
-    is_assets_admin = check_assets_is_admin(token)
-    if is_assets_admin:
-        return ["*"]
+    if check_assets_is_admin(token):
+        return requested_codes
 
-    # # Получаем права из токена
-    permissions = get_user_permissions_from_token(token)
-    if not permissions:
-        return []
+    # Извлекаем department_guid из current_user, если передан
+    department_guid = None
+    if current_user and hasattr(current_user, "department_guid"):
+        department_guid = current_user.department_guid
+    logger.debug(f"{department_guid=}")
 
-    accessible_types = []
-    for resource, perms in permissions.items():
-        if resource == "users":
-            continue
-        if perms.get("read", False):
-            accessible_types.append(resource)
+    # Fallback на short_name из токена
+    fallback_short_name = None
+    try:
+        user_data = get_user_from_token(token)
+        fallback_short_name = user_data.department
+    except Exception:
+        pass
 
-    # "Без типа" доступен всем авторизованным
-    accessible_types.append(WITHOUT_TYPE_EN_NAME)
-    return accessible_types
+    permitted_identifiers = await get_permitted_department_identifiers(
+        db=db,
+        department_guid=department_guid,
+        fallback_short_name=fallback_short_name
+    )
+
+    if not permitted_identifiers:
+        return "__NO_ACCESS__"
+
+    requested_set = set()
+    if requested_codes:
+        requested_set = {code.strip().upper() for code in str(requested_codes).split(';') if code.strip()}
+
+    if requested_set:
+        allowed_requested = requested_set.intersection(permitted_identifiers)
+        if not allowed_requested:
+            return "__NO_ACCESS__"
+        return "; ".join(sorted(list(allowed_requested)))
+    else:
+        return "; ".join(sorted(list(permitted_identifiers)))
+
+
+async def check_cost_center_permission(
+        db: AsyncSession,
+        request: Request,
+        cost_center_code: Optional[str],
+        action: Literal["read", "write"],
+        current_user=None
+) -> None:
+    """
+    Строгая проверка: вызывает 403, если у пользователя нет прав
+    хотя бы на один из запрошенных кодов/названий департаментов.
+    """
+    if not cost_center_code or not str(cost_center_code).strip():
+        return
+
+    token = await get_token_from_request(request)
+    if check_assets_is_admin(token):
+        return
+
+    # Извлекаем department_guid из current_user, если передан
+    department_guid = None
+    if current_user and hasattr(current_user, "department_guid"):
+        department_guid = current_user.department_guid
+
+    # Fallback на short_name из токена
+    fallback_short_name = None
+    try:
+        user_data = get_user_from_token(token)
+        fallback_short_name = user_data.department
+    except Exception:
+        pass
+
+    permitted_identifiers = await get_permitted_department_identifiers(
+        db=db,
+        department_guid=department_guid,
+        fallback_short_name=fallback_short_name
+    )
+
+    if not permitted_identifiers:
+        raise HTTPException(status_code=403, detail="Права департаментов не найдены для пользователя")
+
+    target_identifiers = {code.strip().upper() for code in str(cost_center_code).split(';') if code.strip()}

@@ -86,7 +86,8 @@ class UserJWTData:
         self.groups: List[str] = user_data.get("groups", []) or []
         self.assets_admin: Optional[bool] = payload.get("assets_admin", False)
 
-        # === НОВЫЙ ФОРМАТ: преобразуем список [{name_group, read, write}] в dict {group: {read, write}} ===
+        self.assets = user_data.get("assets")
+
         raw_perms = payload.get("permissions", [])
         self.permissions: Dict[str, Dict[str, bool]] = {}
 
@@ -139,6 +140,7 @@ class UserJWTData:
             "department": self.department,
             "distinguished_name": self.distinguished_name,
             "groups": self.groups,
+            "assets": self.assets,
             "assets_admin": self.assets_admin,
             "permissions": self.permissions,
             "last_ip": self.last_ip,

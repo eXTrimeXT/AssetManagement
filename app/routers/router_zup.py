@@ -215,7 +215,6 @@ async def employee_by_me(
             response.division = hierarchy.division
             response.department = hierarchy.department
             response.society = hierarchy.society
-            # ... остальные поля иерархии
 
     # Загружаем должность отдельно
     if employee.position_guid:

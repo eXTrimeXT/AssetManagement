@@ -57,7 +57,7 @@ async def get_sessions(
             None,
             description="Фильтр по статусу: pending (ожидает), in_progress (в работе), completed (завершена)"
         ),
-        department_code: Optional[str] = Query(
+        department_codes: Optional[str] = Query(
             None,
             description="Мультивыбор кодов департаментов через ';'. Пример: RU01050020;RU01050021"
         ),
@@ -94,8 +94,8 @@ async def get_sessions(
 ):
     # Парсим мультивыборные строки в списки
     dept_codes_list = None
-    if department_code:
-        dept_codes_list = [c.strip().upper() for c in department_code.split(";") if c.strip()]
+    if department_codes:
+        dept_codes_list = [c.strip().upper() for c in department_codes.split(";") if c.strip()]
 
     type_ids_list = None
     if asset_type_ids:

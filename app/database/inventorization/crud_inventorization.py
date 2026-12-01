@@ -62,6 +62,7 @@ async def get_inventory_sessions_list(
         db: AsyncSession,
         page: int = 1,
         page_size: int = 100,
+        session_id: Optional[int] = None,
         status: Optional[str] = None,
         department_codes: Optional[List[str]] = None,
         asset_type_ids: Optional[List[int]] = None,
@@ -78,6 +79,7 @@ async def get_inventory_sessions_list(
     :param db: Подключение к БД
     :param page: Номер страницы
     :param page_size: Размер страницы
+    :param session_id: Фильтр по id сессии
     :param status: Фильтр по статусу (pending, in_progress, completed)
     :param department_codes: Список кодов департаментов (мультивыбор)
     :param asset_type_ids: Список ID типов активов (мультивыбор)
@@ -103,6 +105,9 @@ async def get_inventory_sessions_list(
     )
 
     # === ПРИМЕНЕНИЕ ФИЛЬТРОВ ===
+
+    if session_id:
+        query = query.where(InventorizationSession.session_id == session_id)
 
     # Фильтр по статусу
     if status:

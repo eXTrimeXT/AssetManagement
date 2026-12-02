@@ -228,9 +228,6 @@ async def get_assets(
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
-    if only_my:
-        employee_id = current_user.employee_id
-
     next_service_start, next_service_end = parse_service_period_range(service_period)
 
     # ==============================================================================
@@ -238,14 +235,19 @@ async def get_assets(
     # ==============================================================================
     # По умолчанию пользователь видит только те активы, на департаменты которых у него есть права
     # (определяется через иерархию его департамента и таблицу SapDepartment).
+    # Но есть исключение, если пользователь запрашивает только свои активы - то мы снимает ограничение по департаментам
 
-    safe_cost_center_code_from = await resolve_cost_center_filter(
-        db=db,
-        request=request,
-        requested_codes=cost_center_code_from,
-        action="read",
-        # current_user=current_user
-    )
+    if only_my:
+        employee_id = current_user.employee_id
+        safe_cost_center_code_from = None
+    else:
+        safe_cost_center_code_from = await resolve_cost_center_filter(
+            db=db,
+            request=request,
+            requested_codes=cost_center_code_from,
+            action="read",
+            # current_user=current_user
+        )
 
     result = await get_assets_list_with_sap(
         db=db,

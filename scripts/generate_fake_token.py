@@ -41,7 +41,7 @@ def build_payload(
         login: str = "gw07015370",
         department: str = "RDC",
         last_ip: str = "10.168.135.126",
-        role: str = "ADMIN",
+        role: str = "VIEWER", # VIEWER ADMIN INVENTORY_COMMISSION ASSET_RESPONSIBLE ASSETS_MANAGER
         ttl_hours: int = TOKEN_TTL_HOURS,
 ) -> dict:
     now = int(time.time())
@@ -76,16 +76,16 @@ def build_payload(
                 {"name_group": "server_hardware", "read": True, "write": True},
             ],
             "assets_is_admin": False,
-            "permission_departments": [
-                {"name_group": "Активы MSG",   "read": True, "write": True, "department": "MSG",   "department_code": "RU01050020"},
-                {"name_group": "Активы RDC",   "read": True, "write": True, "department": "RDC",   "department_code": "RU01050099"},
-                {"name_group": "Активы ITIS",  "read": True, "write": True, "department": "ITIS",  "department_code": "RU01050001"},
-                {"name_group": "Активы BSSS",  "read": True, "write": True, "department": "BSSS",  "department_code": "RU01050007"},
-                {"name_group": "Активы ISSS",  "read": True, "write": True, "department": "ISSS",  "department_code": "RU01050019"},
-                {"name_group": "Активы SAPSG", "read": True, "write": True, "department": "SAPSG", "department_code": "RU01050022"},
-                {"name_group": "Активы SDG",   "read": True, "write": True, "department": "SDG",   "department_code": "RU01050023"},
-                {"name_group": "Активы 1CSG",  "read": True, "write": True, "department": "1CSG",  "department_code": "RU01050024"},
-            ],
+            # "permission_departments": [
+            #     {"name_group": "Активы MSG",   "read": True, "write": True, "department": "MSG",   "department_code": "RU01050020"},
+            #     {"name_group": "Активы RDC",   "read": True, "write": True, "department": "RDC",   "department_code": "RU01050099"},
+            #     {"name_group": "Активы ITIS",  "read": True, "write": True, "department": "ITIS",  "department_code": "RU01050001"},
+            #     {"name_group": "Активы BSSS",  "read": True, "write": True, "department": "BSSS",  "department_code": "RU01050007"},
+            #     {"name_group": "Активы ISSS",  "read": True, "write": True, "department": "ISSS",  "department_code": "RU01050019"},
+            #     {"name_group": "Активы SAPSG", "read": True, "write": True, "department": "SAPSG", "department_code": "RU01050022"},
+            #     {"name_group": "Активы SDG",   "read": True, "write": True, "department": "SDG",   "department_code": "RU01050023"},
+            #     {"name_group": "Активы 1CSG",  "read": True, "write": True, "department": "1CSG",  "department_code": "RU01050024"},
+            # ],
         },
 
         "user_data": {

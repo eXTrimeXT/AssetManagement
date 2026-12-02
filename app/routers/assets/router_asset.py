@@ -15,11 +15,11 @@ from app.database.assets.crud_asset import (
     get_asset_children,
     bulk_enrich_assets
 )
-from app.schemas.assets.AssetSchemas import AssetCreate, AssetUpdate, AssetResponse, AssetShortResponse, QRCodeRequest
 from app.services.auth.auth_service import require_authorized_user
-from app.services.auth.permission_checker import check_asset_permission, resolve_cost_center_filter
-from app.schemas.PaginationResponse import PaginatedResponse
+from app.services.auth.permission_checker import require_capability, Capability, check_asset_permission, resolve_cost_center_filter
 from app.services.assets.asset_list_service import get_assets_list_with_sap
+from app.schemas.assets.AssetSchemas import AssetCreate, AssetUpdate, AssetResponse, AssetShortResponse, QRCodeRequest
+from app.schemas.PaginationResponse import PaginatedResponse
 
 # for QR-code
 import qrcode
@@ -61,6 +61,7 @@ def parse_service_period_range(period_str: Optional[str]) -> tuple[Optional[date
     return None, None
 
 
+# Редактирование (VIEWER [x], ASSET_RESPONSIBLE/ASSETS_MANAGER/ADMIN [+] )
 @router_assets.post(
     "/",
     response_model=AssetResponse,
@@ -75,7 +76,8 @@ async def create_asset_endpoint(
         request: Request,
         data: AssetCreate,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """Создать актив. Проверка права write на тип актива."""
     await check_asset_permission(db, request, data.asset_type_id, "write")
@@ -176,8 +178,7 @@ async def create_asset_endpoint(
 #
 #     return PaginatedResponse(**result)
 
-from app.services.auth.permission_checker import check_asset_permission, resolve_cost_center_filter
-
+# Только просмотр (VIEWER [+], остальные [+] кроме INVENTORY_COMMISSION - [x] )
 @router_assets.get(
     "/",
     response_model=PaginatedResponse[AssetResponse],
@@ -225,6 +226,7 @@ async def get_assets(
 
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     if only_my:
         employee_id = current_user.employee_id

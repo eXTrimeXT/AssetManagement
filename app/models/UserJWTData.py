@@ -1,72 +1,6 @@
 from datetime import datetime
 from typing import Optional, Dict, Any, List, Literal
 
-# {
-#     "login": "gw07015370",
-#     "email": "Timur.Malyshev@hmmr.ru",
-#     "fullname": "Timur Malyshev",
-#     "distinguished_name": "CN=Timur Malyshev,OU=SOFTWARE DEVELOPMENT GROUP (SDG),OU=INFORMATION SYSTEMS SUPPORT SECTION (ISSS),OU=Russian Digital Center (RDC),OU=Users,OU=HMMR,DC=local,DC=hmmr,DC=ru",
-#     "department": "RDC",
-#     "groups": [],
-#     "permissions": {
-#         "computer": {
-#             "read": false,
-#             "write": false
-#         },
-#         "mes_equipment": {
-#             "read": true,
-#             "write": true
-#         },
-#         "supplies": {
-#             "read": true,
-#             "write": true
-#         },
-#         "power_adapter": {
-#             "read": true,
-#             "write": true
-#         },
-#         "data_collection_equipment": {
-#             "read": true,
-#             "write": true
-#         },
-#         "Accessories": {
-#             "read": true,
-#             "write": true
-#         },
-#         "network_equipment": {
-#             "read": true,
-#             "write": true
-#         },
-#         "printing_equipment": {
-#             "read": true,
-#             "write": true
-#         },
-#         "server_hardware": {
-#             "read": true,
-#             "write": true
-#         },
-#         "users": {
-#             "read": true,
-#             "write": true
-#         },
-#         "AssetsMU": {
-#             "read": true,
-#             "write": true
-#         },
-#         "android_data": {
-#             "read": true,
-#             "write": false
-#         }
-#     },
-#     "assets_admin": false,
-#     "last_ip": "10.168.135.30",
-#     "last_time": "13:02:53 19.08.2026",
-#     "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpYXQiOjE3ODcyODk1MTMsImV4cCI6MTc4NzMzMjcxMywibG9naW4iOiJndzA3MDE1MzcwIiwibGFzdF9pcCI6IjEwLjE2OC4xMzUuMzAiLCJsYXN0X3RpbWUiOiIxMzowMjo1MyAxOS4wOC4yMDI2IiwiZGVwYXJ0bWVudCI6IlJEQyIsInBlcm1pc3Npb25zIjpbeyJuYW1lX2dyb3VwIjoiY29tcHV0ZXIiLCJyZWFkIjpmYWxzZSwid3JpdGUiOmZhbHNlfSx7Im5hbWVfZ3JvdXAiOiJtZXNfZXF1aXBtZW50IiwicmVhZCI6dHJ1ZSwid3JpdGUiOnRydWV9LHsibmFtZV9ncm91cCI6InN1cHBsaWVzIiwicmVhZCI6dHJ1ZSwid3JpdGUiOnRydWV9LHsibmFtZV9ncm91cCI6InBvd2VyX2FkYXB0ZXIiLCJyZWFkIjp0cnVlLCJ3cml0ZSI6dHJ1ZX0seyJuYW1lX2dyb3VwIjoiZGF0YV9jb2xsZWN0aW9uX2VxdWlwbWVudCIsInJlYWQiOnRydWUsIndyaXRlIjp0cnVlfSx7Im5hbWVfZ3JvdXAiOiJBY2Nlc3NvcmllcyIsInJlYWQiOnRydWUsIndyaXRlIjp0cnVlfSx7Im5hbWVfZ3JvdXAiOiJuZXR3b3JrX2VxdWlwbWVudCIsInJlYWQiOnRydWUsIndyaXRlIjp0cnVlfSx7Im5hbWVfZ3JvdXAiOiJwcmludGluZ19lcXVpcG1lbnQiLCJyZWFkIjp0cnVlLCJ3cml0ZSI6dHJ1ZX0seyJuYW1lX2dyb3VwIjoic2VydmVyX2hhcmR3YXJlIiwicmVhZCI6dHJ1ZSwid3JpdGUiOnRydWV9LHsibmFtZV9ncm91cCI6InVzZXJzIiwicmVhZCI6dHJ1ZSwid3JpdGUiOnRydWV9LHsibmFtZV9ncm91cCI6IkFzc2V0c01VIiwicmVhZCI6dHJ1ZSwid3JpdGUiOnRydWV9LHsibmFtZV9ncm91cCI6ImFuZHJvaWRfZGF0YSIsInJlYWQiOnRydWUsIndyaXRlIjpmYWxzZX1dLCJhc3NldHNfaXNfYWRtaW4iOnRydWUsInVzZXJfZGF0YSI6eyJlbWFpbCI6IlRpbXVyLk1hbHlzaGV2QGhtbXIucnUiLCJmdWxsbmFtZSI6IlRpbXVyIE1hbHlzaGV2IiwiZGVwYXJ0bWVudCI6IlJEQyIsImRpc3Rpbmd1aXNoZWROYW1lIjoiQ049VGltdXIgTWFseXNoZXYsT1U9U09GVFdBUkUgREVWRUxPUE1FTlQgR1JPVVAgKFNERyksT1U9SU5GT1JNQVRJT04gU1lTVEVNUyBTVVBQT1JUIFNFQ1RJT04gKElTU1MpLE9VPVJ1c3NpYW4gRGlnaXRhbCBDZW50ZXIgKFJEQyksT1U9VXNlcnMsT1U9SE1NUixEQz1sb2NhbCxEQz1obW1yLERDPXJ1IiwiZ3JvdXBzIjpbXX19.mPXHgKKmuSDuUi78Atva9DKEMGpAbQiLNU8pDOG0-Kw",
-#     "is_expired": false,
-#     "iat": 1787289513,
-#     "exp": 1787332713,
-#     "ttl": 12
-# }
 
 class UserJWTData:
     """Модель данных пользователя, извлеченных из JWT токена"""
@@ -84,36 +18,39 @@ class UserJWTData:
         self.fullname: Optional[str] = user_data.get("fullname")
         self.distinguished_name: Optional[str] = user_data.get("distinguishedName")
         self.groups: List[str] = user_data.get("groups", []) or []
-        self.assets_admin: Optional[bool] = payload.get("assets_admin", False)
 
-        self.assets = user_data.get("assets")
+        # === НОВЫЙ БЛОК: assets ===
+        assets_raw = payload.get("assets", {}) or {}
+        self.assets_role: Optional[str] = assets_raw.get("role")
+        self.assets_capabilities: List[str] = assets_raw.get("permissions", []) or []
+        self.assets_is_admin: bool = assets_raw.get("assets_is_admin", False)
 
-        raw_perms = payload.get("permissions", [])
+        # Права на департаменты — из assets.permission_departments (если есть)
+        self.permission_departments: List[Dict[str, Any]] = (
+                assets_raw.get("permission_departments", []) or []
+        )
+        # Fallback на старый формат в корне
+        if not self.permission_departments:
+            self.permission_departments = payload.get("permission_departments", []) or []
+
+        # Права на типы активов — из assets.types (новый формат)
+        # Fallback на старый payload["permissions"]
+        types_raw = assets_raw.get("types", []) or payload.get("permissions", []) or []
         self.permissions: Dict[str, Dict[str, bool]] = {}
-
-        if isinstance(raw_perms, list):
-            for perm in raw_perms:
+        if isinstance(types_raw, list):
+            for perm in types_raw:
                 if isinstance(perm, dict):
                     name_group = perm.get("name_group")
                     if name_group:
                         self.permissions[name_group] = {
                             "read": bool(perm.get("read", False)),
-                            "write": bool(perm.get("write", False))
+                            "write": bool(perm.get("write", False)),
                         }
-        elif isinstance(raw_perms, str):
-            import json
-            try:
-                parsed = json.loads(raw_perms)
-                for perm in parsed:
-                    if isinstance(perm, dict):
-                        name_group = perm.get("name_group")
-                        if name_group:
-                            self.permissions[name_group] = {
-                                "read": bool(perm.get("read", False)),
-                                "write": bool(perm.get("write", False))
-                            }
-            except Exception:
-                pass
+        elif isinstance(types_raw, dict):
+            self.permissions = types_raw
+
+        # Старый флаг assets_admin (корень токена) — для совместимости
+        self.assets_admin: bool = payload.get("assets_admin", False)
 
         # Timestamps
         self.iat: Optional[int] = payload.get("iat")
@@ -140,13 +77,24 @@ class UserJWTData:
             "department": self.department,
             "distinguished_name": self.distinguished_name,
             "groups": self.groups,
-            "assets": self.assets,
-            "assets_admin": self.assets_admin,
             "permissions": self.permissions,
+            "permission_departments": self.permission_departments or None,
+            "assets_admin": self.assets_is_admin or self.assets_admin,
             "last_ip": self.last_ip,
             "last_time": self.last_time,
             "is_expired": self.is_expired,
             "iat": self.iat,
             "exp": self.exp,
-            "ttl": (self.exp - self.iat) / 3600
+            "ttl": (self.exp - self.iat) / 3600 if self.iat and self.exp else None,
+            # Новый блок assets
+            "assets": {
+                "role": self.assets_role,
+                "permissions": self.assets_capabilities,
+                "types": [
+                    {"name_group": ng, "read": p["read"], "write": p["write"]}
+                    for ng, p in self.permissions.items()
+                ],
+                "assets_is_admin": self.assets_is_admin,
+                "permission_departments": self.permission_departments or None,
+            },
         }

@@ -1,7 +1,7 @@
 import os
 import jwt
 import logging
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -82,51 +82,78 @@ def is_token_valid(token: str, secret_key: Optional[str] = None) -> bool:
         logger.error("Исключение: TokenValidationError")
         return False
 
-def check_assets_is_admin(token: str):
+def check_assets_is_admin(token: str) -> bool:
+    """
+    Проверяет флаг админа.
+    Новый формат: assets.assets_is_admin
+    Старый формат (совместимость): assets_admin в корне
+    """
     payload = decode_token(token)
-    assets_is_admin = payload.get("assets_admin", False)
-    return assets_is_admin
+    # Новый формат
+    assets = payload.get("assets", {}) or {}
+    if assets.get("assets_is_admin", False):
+        return True
+    # Старый формат (fallback)
+    if payload.get("assets_admin", False):
+        return True
+    # Роль ADMIN в assets.role тоже считается админом
+    if str(assets.get("role", "")).upper() == "ADMIN":
+        return True
+    return False
 
 def get_user_permissions_from_token(token: str) -> Optional[Dict[str, Dict[str, bool]]]:
     """
-    Получает права пользователя из JWT-токена.
-    Permissions в токене хранятся как массив:
-    [{"name_group": "computer", "read": false, "write": false}, ...]
-
-    Конвертирует в словарь для удобной работы:
-    {"computer": {"read": False, "write": False}, ...}
+    Получает права на типы активов из токена.
+    Новый формат: assets.types = [{"name_group": "computer", "read": true, "write": true}, ...]
+    Старый формат (совместимость): permissions в корне
     """
     try:
         payload = decode_token(token)
 
-        # Permissions могут быть в разных форматах
-        permissions_raw = payload.get("permissions", [])
+        # === Новый формат: assets.types ===
+        assets = payload.get("assets", {}) or {}
+        types_raw = assets.get("types", [])
 
-        # Если permissions - это массив
-        if isinstance(permissions_raw, list):
+        # === Fallback: старый формат permissions в корне ===
+        if not types_raw:
+            types_raw = payload.get("permissions", [])
+
+        if isinstance(types_raw, list):
             permissions_dict = {}
-            for perm in permissions_raw:
+            for perm in types_raw:
                 name_group = perm.get("name_group")
                 if name_group:
                     permissions_dict[name_group] = {
-                        "read": perm.get("read", False),
-                        "write": perm.get("write", False)
+                        "read": bool(perm.get("read", False)),
+                        "write": bool(perm.get("write", False)),
                     }
             return permissions_dict
 
-        # Если permissions уже словарь (для обратной совместимости)
-        elif isinstance(permissions_raw, dict):
-            return permissions_raw
+        if isinstance(types_raw, dict):
+            return types_raw
 
         return None
     except Exception as e:
         logger.error(f"Ошибка получения permissions из токена: {e}")
         return None
 
-def get_departments_permission_from_token(token: str) -> Optional[PermissionDepartments]:
+def get_departments_permission_from_token(token: str):
+    """
+    Получает права на департаменты из токена.
+    Новый формат: assets.permission_departments
+    Старый формат (совместимость): permission_departments в корне
+    """
     try:
         payload = decode_token(token)
-        permissions_raw = payload.get("permission_departments", [])
+
+        # === Новый формат: assets.permission_departments ===
+        assets = payload.get("assets", {}) or {}
+        permissions_raw = assets.get("permission_departments", [])
+
+        # === Fallback: старый формат в корне ===
+        if not permissions_raw:
+            permissions_raw = payload.get("permission_departments", [])
+
         return permissions_raw
     except Exception as e:
         logger.error(f"Ошибка получения permission_departments из токена: {e}")
@@ -214,3 +241,60 @@ async def extract_login_from_request(request: Request) -> dict:
     except Exception as e:
         logger.error(f"Ошибка извлечения login: {str(e)}")
         return {"login": None}
+
+def get_assets_role(token: str) -> Optional[str]:
+    """Возвращает роль из assets.role (ADMIN, VIEWER, ASSET_RESPONSIBLE, ASSETS_MANAGER, INVENTORY_COMMISSION)."""
+    try:
+        payload = decode_token(token)
+        assets = payload.get("assets", {}) or {}
+        role = assets.get("role")
+        return str(role).strip().upper() if role else None
+    except Exception as e:
+        logger.error(f"Ошибка получения assets.role из токена: {e}")
+        return None
+
+
+def get_assets_capabilities(token: str) -> List[str]:
+    """Возвращает список capabilities из assets.permissions (INVENTORY_RUN, ASSET_WRITE, INVENTORY_VIEW, ASSET_READ)."""
+    try:
+        payload = decode_token(token)
+        assets = payload.get("assets", {}) or {}
+        caps = assets.get("permissions", []) or []
+        return [str(c).strip().upper() for c in caps if c]
+    except Exception as e:
+        logger.error(f"Ошибка получения assets.permissions из токена: {e}")
+        return []
+
+
+def get_assets_is_admin(token: str) -> bool:
+    """Возвращает assets.assets_is_admin из нового блока assets."""
+    try:
+        payload = decode_token(token)
+        assets = payload.get("assets", {}) or {}
+        return bool(assets.get("assets_is_admin", False))
+    except Exception as e:
+        logger.error(f"Ошибка получения assets.assets_is_admin из токена: {e}")
+        return False
+
+
+def get_assets_types(token: str) -> Optional[Dict[str, Dict[str, bool]]]:
+    """Возвращает права на типы активов из assets.types в формате {name_group: {read, write}}."""
+    try:
+        payload = decode_token(token)
+        assets = payload.get("assets", {}) or {}
+        types_raw = assets.get("types", []) or []
+        if isinstance(types_raw, list):
+            result = {}
+            for perm in types_raw:
+                if isinstance(perm, dict):
+                    name_group = perm.get("name_group")
+                    if name_group:
+                        result[name_group] = {
+                            "read": bool(perm.get("read", False)),
+                            "write": bool(perm.get("write", False)),
+                        }
+            return result
+        return None
+    except Exception as e:
+        logger.error(f"Ошибка получения assets.types из токена: {e}")
+        return None

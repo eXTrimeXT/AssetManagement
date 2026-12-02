@@ -32,10 +32,12 @@ from app.database.inventorization.crud_inventorization import (
 )
 from app.services.auth.auth_service import require_authorized_user
 from app.schemas.PaginationResponse import PaginatedResponse
+from app.services.auth.permission_checker import require_capability, Capability
 
 router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inventorization"])
 
 
+# Просмотр инвентаризаций — VIEWER [x], ASSET_RESPONSIBLE [+], остальные [+]
 @router_inventorization.get(
     "/sessions/",
     summary="Получить список сессий инвентаризации с пагинацией и фильтрами",
@@ -90,7 +92,8 @@ async def get_sessions(
             description="Сессии, заканчивающиеся не позже этой даты (YYYY-MM-DD)"
         ),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
     # Парсим мультивыборные строки в списки
     dept_codes_list = None
@@ -129,6 +132,7 @@ async def get_sessions(
     return PaginatedResponse(**result)
 
 
+# Просмотр инвентаризаций — VIEWER [x], ASSET_RESPONSIBLE [+], остальные [+]
 @router_inventorization.get(
     "/sessions/{session_id}/items/",
     response_model=PaginatedResponse[InventorizationItemResponse],
@@ -154,7 +158,8 @@ async def get_session_items(
         inventory_id: Optional[str] = Query(None, description="Поиск по инвентарному номеру"),
         is_checked: Optional[Literal["all", "checked", "not_checked"]] = Query("all", description="Фильтр по проверенным активам"),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
     items, total = await get_inventory_items_by_session_id(
         db=db,
@@ -178,6 +183,7 @@ async def get_session_items(
         has_previous=page > 1,
     )
 
+# Создание инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )
 @router_inventorization.post(
     "/sessions/",
     summary="Запустить создание сессий инвентаризации (фоновая задача)",
@@ -191,7 +197,8 @@ async def get_session_items(
 )
 async def start_session(
         data: InventorizationSessionObj,
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
 ):
     if not data.obj:
         raise HTTPException(status_code=400, detail="Тело запроса пустое")

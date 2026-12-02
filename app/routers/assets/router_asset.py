@@ -61,7 +61,7 @@ def parse_service_period_range(period_str: Optional[str]) -> tuple[Optional[date
     return None, None
 
 
-# Редактирование (VIEWER [x], ASSET_RESPONSIBLE/ASSETS_MANAGER/ADMIN [+] )
+# Создание (VIEWER [x], ASSET_RESPONSIBLE/ASSETS_MANAGER/ADMIN [+] )
 @router_assets.post(
     "/",
     response_model=AssetResponse,
@@ -311,6 +311,7 @@ async def get_asset(
     
     return obj
 
+# Редактирование (VIEWER [x], ASSET_RESPONSIBLE/ASSETS_MANAGER/ADMIN [+] )
 @router_assets.patch(
     "/{asset_id}",
     response_model=AssetResponse,
@@ -327,7 +328,8 @@ async def update_asset_endpoint(
         asset_id: int,
         data: AssetUpdate,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     # Проверяем существование актива (но не блокируем, если его нет)
     obj = await get_asset_by_id(db, asset_id)
@@ -346,6 +348,7 @@ async def update_asset_endpoint(
 
     return updated
 
+# Удаление (VIEWER [x], ASSET_RESPONSIBLE/ASSETS_MANAGER/ADMIN [+] )
 @router_assets.delete(
     "/{asset_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -361,7 +364,8 @@ async def delete_asset_endpoint(
         request: Request,
         asset_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     obj = await get_asset_by_id(db, asset_id)
     if not obj:
@@ -374,6 +378,7 @@ async def delete_asset_endpoint(
     if not success:
         raise HTTPException(status_code=404, detail="Актив не найден")
 
+# Только просмотр (VIEWER [+], остальные [+] кроме INVENTORY_COMMISSION - [x] )
 @router_assets.get(
     "/{asset_id}/children",
     response_model=List[AssetShortResponse],
@@ -389,7 +394,8 @@ async def get_asset_children_endpoint(
         request: Request,
         asset_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """Получение всех детей актива через parent_id"""
     parent = await get_asset_by_id(db, asset_id)

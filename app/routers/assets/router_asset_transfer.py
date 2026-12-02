@@ -18,6 +18,7 @@ from app.database.assets.crud_asset_transfer import (
 )
 from app.services.auth.auth_service import require_authorized_user
 from app.schemas.PaginationResponse import PaginatedResponse
+from app.services.auth.permission_checker import require_capability, Capability
 
 router_asset_transfer = APIRouter(prefix="/assets/transfers", tags=["Asset Transfers"])
 
@@ -47,6 +48,7 @@ async def get_transfers(
         only_active: Optional[bool] = Query(False),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     result = await get_transfers_list(
         db=db,
@@ -81,7 +83,8 @@ async def get_transfers(
 async def create_transfer_request(
         request: AssetTransferRequest,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """
     Создать запрос на передачу актива.
@@ -125,7 +128,8 @@ async def create_transfer_request(
 async def check_transfer_exists(
         asset_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     response = await check_pending_transfer_exists(db, asset_id, current_user.employee_id)
     if response.direction is None:
@@ -155,7 +159,8 @@ async def respond_transfer_request(
         transfer_id: int,
         action_request: TransferActionRequest,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """
     Ответить на запрос передачи актива.
@@ -197,7 +202,8 @@ async def respond_transfer_request(
 async def cancel_transfer_request(
         transfer_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """
     Отменить запрос на передачу актива (доступно только инициатору).

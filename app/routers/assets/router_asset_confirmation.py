@@ -14,6 +14,7 @@ from app.database.assets.crud_asset_confirmation import (
 from app.schemas.assets.AssetConfirmationSchemas import CreateConfirmationRequest, ConfirmAssetRequest, AssetConfirmationResponse
 from app.services.auth.auth_service import require_authorized_user
 from app.schemas.PaginationResponse import PaginatedResponse
+from app.services.auth.permission_checker import require_capability, Capability
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +38,8 @@ router_asset_confirmation = APIRouter(prefix="/asset-confirmations", tags=["Asse
 async def endpoint_create_confirmation_request(
         request: CreateConfirmationRequest,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """
     Создает заявку на подтверждение.
@@ -78,7 +80,8 @@ async def endpoint_create_confirmation_request(
 async def endpoint_confirm_asset(
         request: ConfirmAssetRequest,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """
     Подтверждает наличие актива.
@@ -134,7 +137,8 @@ async def endpoint_get_confirmations_list(
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
         page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """
     Возвращает список запросов на подтверждение с возможностью фильтрации и пагинацией.
@@ -176,7 +180,8 @@ async def endpoint_get_confirmations_list(
 async def endpoint_get_last_confirmation(
         asset_id: int = Query(..., description="ID актива"),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """
     Возвращает последнюю запись о подтверждении наличия актива.

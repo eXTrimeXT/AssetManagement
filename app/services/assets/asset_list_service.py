@@ -403,7 +403,7 @@ def _apply_local_filters(
         elif ccc_from_list:
             query = query.where(or_(
                 Asset.cost_center_code_from.in_(ccc_from_list),
-                Asset.cost_center_code_from.is_(None),
+                # Asset.cost_center_code_from.is_(None),  # Показывать активы без МВЗ
             ))
 
     # cost_center_shortname (владелец) с режимом
@@ -419,7 +419,7 @@ def _apply_local_filters(
         elif ccs_list:
             query = query.where(or_(
                 Asset.cost_center_shortname.in_(ccs_list),
-                Asset.cost_center_shortname.is_(None),
+                # Asset.cost_center_shortname.is_(None),  # Показывать активы без МВЗ
             ))
 
     # cost_center_shortname_from (ответственный) с режимом
@@ -435,7 +435,7 @@ def _apply_local_filters(
         elif ccs_from_list:
             query = query.where(or_(
                 Asset.cost_center_shortname_from.in_(ccs_from_list),
-                Asset.cost_center_shortname_from.is_(None),
+                # Asset.cost_center_shortname_from.is_(None),  # Показывать активы без МВЗ
             ))
 
     if next_service_start is not None:

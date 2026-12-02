@@ -1173,6 +1173,7 @@ async def get_permitted_department_identifiers(
     """
     Возвращает допустимые идентификаторы (department_code И short_name)
     в зависимости от scope роли пользователя.
+    Для OWN_HIERARCHY — департамент + все его потомки (отделы, группы).
     """
     scope = await get_department_scope(request)
 
@@ -1186,28 +1187,22 @@ async def get_permitted_department_identifiers(
     if not user_dept_short_name:
         return set()
 
-    hierarchy = await get_hierarchy_departments(db, short_name=user_dept_short_name)
-    if not hierarchy:
-        logger.warning(f"Иерархия не найдена для short_name: {user_dept_short_name}")
-        return set()
-
-    # Собираем short_name в зависимости от scope
     if scope == DepartmentScope.OWN_DEPARTMENT:
-        # Только сам департамент (без отдела и группы)
-        levels = [hierarchy.department]
+        # Только сам департамент
+        short_names = {user_dept_short_name.strip().upper()}
     else:
-        # OWN_HIERARCHY: департамент + отдел + группа
-        levels = [hierarchy.department, hierarchy.division, hierarchy.group]
-
-    short_names: Set[str] = set()
-    for level in levels:
-        if level and getattr(level, "short_name", None):
-            short_names.add(str(level.short_name).strip().upper())
+        # OWN_HIERARCHY: департамент + все потомки (отделы, группы)
+        from app.database.zup.crud_zup_departments import get_department_descendants
+        descendants = await get_department_descendants(db, short_name=user_dept_short_name)
+        short_names = set()
+        for dept in descendants:
+            if dept.short_name:
+                short_names.add(str(dept.short_name).strip().upper())
 
     if not short_names:
         return set()
 
-    # Ищем department_code в SapDepartment по short_name (регистронезависимо)
+    # Ищем department_code в SapDepartment по short_name
     query = select(SapDepartment.department_code).where(
         func.upper(SapDepartment.department_shortname).in_(list(short_names))
     )

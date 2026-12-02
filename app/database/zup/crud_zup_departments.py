@@ -110,3 +110,46 @@ async def upsert_department(db: AsyncSession, department_data: dict) -> ZupDepar
     await db.commit()
     await db.refresh(department)
     return department
+
+
+async def get_department_descendants(
+        db: AsyncSession,
+        short_name: Optional[str] = None,
+        guid: Optional[str] = None,
+) -> List[ZupDepartment]:
+    """
+    Возвращает сам департамент и всех его потомков (отделы, группы) рекурсивно.
+    """
+    NULL_GUID = "00000000-0000-0000-0000-000000000000"
+
+    # Находим стартовый департамент
+    start_dept = None
+    if guid:
+        start_dept = await get_department_by_guid(db, guid)
+    elif short_name:
+        start_dept = await get_department_by_more_params(db, short_name=short_name)
+
+    if not start_dept:
+        return []
+
+    # BFS: собираем всех потомков
+    descendants = [start_dept]
+    queue = [start_dept.guid]
+    visited = {start_dept.guid}
+
+    while queue:
+        parent_guid = queue.pop(0)
+        result = await db.execute(
+            select(ZupDepartment).where(
+                ZupDepartment.parent_guid == parent_guid,
+                ZupDepartment.guid != NULL_GUID
+            )
+        )
+        children = result.scalars().all()
+        for child in children:
+            if child.guid not in visited:
+                visited.add(child.guid)
+                descendants.append(child)
+                queue.append(child.guid)
+
+    return descendants

@@ -246,7 +246,6 @@ async def get_assets(
             request=request,
             requested_codes=cost_center_code_from,
             action="read",
-            # current_user=current_user
         )
 
     result = await get_assets_list_with_sap(

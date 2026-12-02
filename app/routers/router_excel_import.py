@@ -19,6 +19,7 @@ from app.schemas.assets.AssetSchemas import AssetCreate, AssetUpdate, BulkSaveRe
 from app.services.auth.auth_service import get_token_from_request, require_authorized_user
 from app.services.gps_rs.getinfouser import get_user_allowed_cost_centers
 from app.services.excel.import_from_excel import process_excel_import_job
+from app.services.auth.permission_checker import require_capability, Capability
 
 logger = logging.getLogger(__name__)
 
@@ -31,7 +32,8 @@ async def start_excel_import(
         file: UploadFile = File(..., description="Excel файл для импорта"),
         priority: Literal["local", "sap", "excel"] = Form(..., description="Приоритет источника данных: local, sap или excel"),
         db: AsyncSession = Depends(get_db),
-        current_user = Depends(require_authorized_user)
+        current_user = Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     if not file.filename.endswith((".xlsx", ".xls")):
         raise HTTPException(status_code=400, detail="Поддерживаются только файлы .xlsx или .xls")
@@ -74,7 +76,8 @@ async def start_excel_import(
 @router_excel_import.delete("/import/cancel", status_code=200)
 async def cancel_excel_import(
         db: AsyncSession = Depends(get_db),
-        current_user = Depends(require_authorized_user)
+        current_user = Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """Отменяет выполняющуюся или ожидающую задачу импорта."""
     # Находим задачу и проверяем, что она принадлежит текущему пользователю и еще не завершена
@@ -111,7 +114,8 @@ async def cancel_excel_import(
 @router_excel_import.get("/import/status")
 async def get_import_status(
         db: AsyncSession = Depends(get_db),
-        current_user = Depends(require_authorized_user)
+        current_user = Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     stmt = (select(ImportTask).where(ImportTask.employee_id == current_user.employee_id).order_by(ImportTask.created_at.desc()))
     result = await db.execute(stmt)
@@ -140,7 +144,8 @@ async def get_import_status(
 async def update_excel_items(
         request: UpdateRequestForImport,
         db: AsyncSession = Depends(get_db),
-        current_user = Depends(require_authorized_user)
+        current_user = Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """
     Обновляет список элементов для последней задачи импорта !
@@ -174,7 +179,8 @@ async def update_excel_items(
 async def bulk_save_assets(
         request_data: BulkSaveRequest,
         db: AsyncSession = Depends(get_db),
-        current_user = Depends(require_authorized_user)
+        current_user = Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     results = []
     items = request_data.items

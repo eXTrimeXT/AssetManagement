@@ -82,7 +82,7 @@ class ConsoleFormatter(logging.Formatter):
         ]
 
         ctx = {}
-        for key in ["request_id", "client_ip", "user_login", "duration_ms", "query_params", "request_body",
+        for key in ["request_id", "client_ip", "user_login", "user_role", "duration_ms", "query_params", "request_body",
                     "error_type", "error_message", "permission_check"]:
             val = getattr(record, key, None)
             if val is not None:
@@ -125,7 +125,7 @@ class FileJSONFormatter(logging.Formatter):
         }
 
         for key in [
-            "request_id", "client_ip", "user_login", "route", "url",
+            "request_id", "client_ip", "user_login", "user_role", "route", "url",
             "duration_ms", "status_code", "error_type", "error_message",
             "query_params", "request_body", "permission_check"
         ]:
@@ -234,7 +234,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                         await create_audit_log(
                             db=db,
                             user_login=user_login,
-                            user_role=user_role.get("role") or "None",
+                            user_role=user_role,
                             action=f"{method} {route_path}",
                             request_data=dict(request.query_params) if request_body is None else request_body
                         )

@@ -13,7 +13,7 @@ from fastapi import Request, HTTPException
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
 from starlette.responses import Response
 
-from app.services.auth.auth_service import extract_login_from_request
+from app.services.auth.auth_service import extract_login_from_request, extract_role_from_request
 from app.database.crud_audit import create_audit_log
 from app.database.connection import async_session
 
@@ -195,6 +195,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
 
         user_info = await extract_login_from_request(request)
         user_login = user_info.get("login") or "None"
+        user_role = await extract_role_from_request(request)
 
         client_ip = request.client.host if request.client else None
         route_path = request.url.path
@@ -216,6 +217,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                 request_id=request_id,
                 client_ip=client_ip,
                 user_login=user_login,
+                user_role=user_role,
                 route=route_path,
                 method=method,
                 query_params=dict(request.query_params) if request.query_params else None,
@@ -232,6 +234,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                         await create_audit_log(
                             db=db,
                             user_login=user_login,
+                            user_role=user_role.get("role") or "None",
                             action=f"{method} {route_path}",
                             request_data=dict(request.query_params) if request_body is None else request_body
                         )
@@ -251,6 +254,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                         "request_id": request_id,
                         "client_ip": client_ip,
                         "user_login": user_login,
+                        "user_role": user_role,
                         "url": str(request.url),
                         "duration_ms": round(process_time * 1000, 2),
                         "query_params": dict(request.query_params) if request.query_params else None,
@@ -273,6 +277,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                         "request_id": request_id,
                         "client_ip": client_ip,
                         "user_login": user_login,
+                        "user_role": user_role,
                         "url": str(request.url),
                         "duration_ms": round(process_time * 1000, 2),
                         "error_type": "HTTPException",
@@ -293,6 +298,7 @@ class LoggingMiddleware(BaseHTTPMiddleware):
                     "request_id": request_id,
                     "client_ip": client_ip,
                     "user_login": user_login,
+                    "user_role": user_role,
                     "url": str(request.url),
                     "duration_ms": round(process_time * 1000, 2),
                     "error_type": type(e).__name__,

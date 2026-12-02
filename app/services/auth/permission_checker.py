@@ -1168,36 +1168,34 @@ async def get_accessible_asset_types(request: Request) -> List[str]:
 
 async def get_permitted_department_identifiers(
         db: AsyncSession,
-        request: Request
+        department_guid: Optional[str] = None,
+        fallback_short_name: Optional[str] = None
 ) -> Set[str]:
     """
     Возвращает допустимые идентификаторы (department_code И short_name)
-    в зависимости от scope роли пользователя.
-    Для OWN_HIERARCHY — департамент + все его потомки (отделы, группы).
+    на основе иерархии подразделения пользователя.
+
+    Args:
+        db: Сессия БД
+        department_guid: GUID подразделения сотрудника (обычно группы) — ПРИОРИТЕТ
+        fallback_short_name: Короткое имя департамента из токена (fallback)
     """
-    scope = await get_department_scope(request)
+    # Получаем иерархию департаментов
+    hierarchy = None
+    if department_guid:
+        hierarchy = await get_hierarchy_departments(db, guid=department_guid)
+    elif fallback_short_name:
+        hierarchy = await get_hierarchy_departments(db, short_name=fallback_short_name)
 
-    # ALL: ADMIN и INVENTORY_COMMISSION видят всё
-    if scope == DepartmentScope.ALL:
-        return {"*"}
-
-    token = await get_token_from_request(request)
-    user_data = get_user_from_token(token)
-    user_dept_short_name = user_data.department
-    if not user_dept_short_name:
+    if not hierarchy:
+        logger.warning(f"Иерархия не найдена для guid={department_guid}, short_name={fallback_short_name}")
         return set()
 
-    if scope == DepartmentScope.OWN_DEPARTMENT:
-        # Только сам департамент
-        short_names = {user_dept_short_name.strip().upper()}
-    else:
-        # OWN_HIERARCHY: департамент + все потомки (отделы, группы)
-        from app.database.zup.crud_zup_departments import get_department_descendants
-        descendants = await get_department_descendants(db, short_name=user_dept_short_name)
-        short_names = set()
-        for dept in descendants:
-            if dept.short_name:
-                short_names.add(str(dept.short_name).strip().upper())
+    # Собираем short_name из всех уровней иерархии
+    short_names = set()
+    for level in [hierarchy.society, hierarchy.department, hierarchy.division, hierarchy.group]:
+        if level and hasattr(level, "short_name") and level.short_name:
+            short_names.add(str(level.short_name).strip().upper())
 
     if not short_names:
         return set()
@@ -1215,22 +1213,45 @@ async def get_permitted_department_identifiers(
 
     # Fallback: сами short_name как идентификаторы
     permitted.update(short_names)
-    logger.debug(f"Разрешенные идентификаторы ({scope}) для {user_data.login}: {permitted}")
+    logger.debug(f"Разрешенные идентификаторы: {permitted}")
     return permitted
-
 
 async def resolve_cost_center_filter(
         db: AsyncSession,
         request: Request,
         requested_codes: Optional[str],
-        action: Literal["read", "write"] = "read"
+        action: Literal["read", "write"] = "read",
+        current_user=None  # <-- ДОБАВЛЕНО
 ) -> Optional[str]:
     """
-    Фильтрует запрошенные коды департаментов по scope роли.
-    - scope ALL -> возвращает requested как есть
-    - иначе -> пересечение с permitted, либо все permitted если ничего не запрошено
+    Фильтрует запрошенные коды департаментов по правам пользователя.
     """
-    permitted = await get_permitted_department_identifiers(db, request)
+    token = await get_token_from_request(request)
+
+    # Админы видят всё
+    scope = await get_department_scope(request)
+    if scope == DepartmentScope.ALL:
+        return requested_codes
+
+    # Извлекаем department_guid из current_user (Employee.department_guid = GUID группы)
+    department_guid = None
+    if current_user and hasattr(current_user, "department_guid"):
+        department_guid = current_user.department_guid
+        logger.debug(f"department_guid из current_user: {department_guid}")
+
+    # Fallback на short_name из токена
+    fallback_short_name = None
+    try:
+        user_data = get_user_from_token(token)
+        fallback_short_name = user_data.department
+    except Exception:
+        pass
+
+    permitted = await get_permitted_department_identifiers(
+        db=db,
+        department_guid=department_guid,
+        fallback_short_name=fallback_short_name
+    )
 
     if not permitted:
         return "__NO_ACCESS__"

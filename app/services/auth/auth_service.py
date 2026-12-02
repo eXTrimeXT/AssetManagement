@@ -242,6 +242,29 @@ async def extract_login_from_request(request: Request) -> dict:
         logger.error(f"Ошибка извлечения login: {str(e)}")
         return {"login": None}
 
+async def extract_role_from_request(request: Request) -> dict:
+    """
+    Извлекает assets/role из токена.
+    Возвращает dict с role.
+    """
+    try:
+        auth_header = request.headers.get("Authorization")
+        if auth_header and auth_header.startswith("Bearer "):
+            token = auth_header[7:].strip()
+        else:
+            token = request.cookies.get("session_token")
+            if not token:
+                return {"role": None}
+
+        payload = decode_token(token)
+        assets = payload.get("assets", {}) or {}
+        role = assets.get("role")
+        return {"role": str(role).strip().upper() if role else None}
+
+    except Exception as e:
+        logger.error(f"Ошибка извлечения role: {str(e)}")
+        return {"role": None}
+
 def get_assets_role(token: str) -> Optional[str]:
     """Возвращает роль из assets.role (ADMIN, VIEWER, ASSET_RESPONSIBLE, ASSETS_MANAGER, INVENTORY_COMMISSION)."""
     try:

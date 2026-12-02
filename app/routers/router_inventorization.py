@@ -251,6 +251,7 @@ async def start_session(
     }
 
 
+# Проведение инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )
 @router_inventorization.post(
     "/sessions/{session_id}/check",
     summary="Отметить актив как проверенный / Mark Asset as Checked",
@@ -273,7 +274,8 @@ async def check_item(
         session_id: int,
         data: CheckItemRequest,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
 ):
     # === ПРОВЕРКА: сессия не должна быть completed ===
     session = await get_inventory_session_by_id(db, session_id)
@@ -306,6 +308,7 @@ async def check_item(
     return {"message": "success"}
 
 
+# Завершение инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )
 @router_inventorization.post(
     "/sessions/{session_id}/complete",
     response_model=InventorizationSessionResponse,
@@ -326,7 +329,8 @@ async def check_item(
 async def complete_session(
         session_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
 ):
     # === ПРОВЕРКА: нельзя завершить уже завершенную сессию ===
     session = await get_inventory_session_by_id(db, session_id)
@@ -397,6 +401,7 @@ async def get_session_discrepancies(
     return result
 
 
+# Удаление инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )
 @router_inventorization.delete(
     "/sessions/{session_id}",
     status_code=status.HTTP_200_OK,
@@ -413,7 +418,8 @@ async def get_session_discrepancies(
 async def delete_status(
         session_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
 ):
     """Удалить все элементы из сессии и удалить саму сессию инвентаризации"""
     db_status = await delete_inventorization_session(db, session_id)

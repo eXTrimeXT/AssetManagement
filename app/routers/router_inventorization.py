@@ -319,38 +319,52 @@ async def get_creation_task_status(
     }
 
 
+from typing import List
+
 @router_inventorization.get(
     "/sessions/creation-tasks/latest",
-    summary="Получить последнюю задачу создания инвентаризации текущего пользователя",
+    summary="Получить список последних задач создания инвентаризации текущего пользователя",
 )
 async def get_latest_creation_task(
+        limit: int = Query(10, ge=1, le=100, description="Максимальное количество задач в ответе"),
+        is_completed: Optional[bool] = Query(True, description="Показать только задачи со статусом Completed"),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
-    task = await get_latest_task_by_employee(db, current_user.employee_id)
-    if not task:
+    tasks = await get_latest_task_by_employee(
+        db=db,
+        is_completed=is_completed,
+        employee_id=current_user.employee_id,
+        limit=limit,
+    )
+
+    if not tasks:
         raise HTTPException(status_code=404, detail="Задачи не найдены")
 
-    progress_percent = 0.0
-    if task.total_sessions_to_create and task.total_sessions_to_create > 0:
-        processed = (task.created_sessions_count or 0) + (task.empty_sessions_count or 0)
-        progress_percent = round((processed / task.total_sessions_to_create) * 100, 2)
+    result = []
+    for task in tasks:
+        progress_percent = 0.0
+        if task.total_sessions_to_create and task.total_sessions_to_create > 0:
+            processed = (task.created_sessions_count or 0) + (task.empty_sessions_count or 0)
+            progress_percent = round((processed / task.total_sessions_to_create) * 100, 2)
 
-    return {
-        "task_id": task.task_id,
-        "employee_id": task.employee_id,
-        "status": task.status,
-        "total_sessions_to_create": task.total_sessions_to_create,
-        "created_sessions_count": task.created_sessions_count or 0,
-        "empty_sessions_count": task.empty_sessions_count or 0,
-        "progress_percent": progress_percent,
-        "created_session_ids": task.created_session_ids or [],
-        "error_message": task.error_message,
-        "parameters": task.parameters,
-        "created_at": task.created_at.isoformat() if task.created_at else None,
-        "updated_at": task.updated_at.isoformat() if task.updated_at else None,
-    }
+        result.append({
+            "task_id": task.task_id,
+            "employee_id": task.employee_id,
+            "status": task.status,
+            "total_sessions_to_create": task.total_sessions_to_create,
+            "created_sessions_count": task.created_sessions_count or 0,
+            "empty_sessions_count": task.empty_sessions_count or 0,
+            "progress_percent": progress_percent,
+            "created_session_ids": task.created_session_ids or [],
+            "error_message": task.error_message,
+            "parameters": task.parameters,
+            "created_at": task.created_at.isoformat() if task.created_at else None,
+            "updated_at": task.updated_at.isoformat() if task.updated_at else None,
+        })
+
+    return result
 
 
 # Проведение инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )
@@ -409,29 +423,6 @@ async def check_item(
 
     return {"message": "success"}
 
-
-from app.schemas.inventorization.InventorizationSchemas import (
-    InventorizationSessionResponse,
-    CheckItemRequest,
-    InventorizationItemResponse,
-    InventorizationReportResponse,
-    InventorizationDiscrepanciesResponse,
-    InventorizationSessionObj,
-    UpdateItemNoteRequest,  # <-- ДОБАВЛЕНО
-)
-
-from app.database.inventorization.crud_inventorization import (
-    check_inventory_item,
-    complete_inventory_session,
-    get_inventory_sessions_list,
-    get_inventory_items_by_session_id,
-    get_inventory_session_by_id,
-    get_inventorization_report,
-    get_inventorization_discrepancies,
-    delete_inventorization_session,
-    export_inventory_session_to_excel,
-    update_inventory_item_note,  # <-- ДОБАВЛЕНО
-)
 
 # Добавьте новый эндпоинт после check_item
 @router_inventorization.patch(

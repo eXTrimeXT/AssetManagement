@@ -1,6 +1,9 @@
 import logging
-from typing import Optional, List
+from typing import Optional, List, Any, Sequence
 from datetime import datetime
+
+from dns.e164 import query
+from pandas.core.computation.expressions import where
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -104,12 +107,25 @@ async def get_inventory_creation_task(
 async def get_latest_task_by_employee(
         db: AsyncSession,
         employee_id: str,
-) -> Optional[InventoryCreationTask]:
-    """Получить последнюю задачу сотрудника."""
-    result = await db.execute(
+        is_completed: Optional[bool] = None,
+        limit: int = 100,
+) -> List[InventoryCreationTask]:
+    """Получить список последних задач сотрудника.
+    Если is_completed=True — только завершённые задачи.
+    Если is_completed=False — только незавершённые.
+    Если is_completed=None — все задачи.
+    """
+    query = (
         select(InventoryCreationTask)
         .where(InventoryCreationTask.employee_id == employee_id)
-        .order_by(InventoryCreationTask.created_at.desc())
-        .limit(1)
     )
-    return result.scalars().first()
+
+    if is_completed is True:
+        query = query.where(InventoryCreationTask.status == InventorizationStatus.COMPLETED)
+    elif is_completed is False:
+        query = query.where(InventoryCreationTask.status != InventorizationStatus.COMPLETED)
+
+    query = query.order_by(InventoryCreationTask.created_at.desc()).limit(limit)
+
+    result = await db.execute(query)
+    return list(result.scalars().all())

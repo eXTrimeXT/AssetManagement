@@ -28,8 +28,13 @@ class InventorizationItemResponse(BaseModel):
 
     checked_by: Optional[str] = None
     checked_by_full_name: Optional[str] = None
+    note: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+# Схема для запроса обновления примечания
+class UpdateItemNoteRequest(BaseModel):
+    note: Optional[str] = None
 
 class InventorizationSessionResponse(BaseModel):
     session_id: Optional[int] = None

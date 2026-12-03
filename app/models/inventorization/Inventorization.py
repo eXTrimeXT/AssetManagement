@@ -10,11 +10,13 @@ class InventorizationStatus:
     PENDING = "pending"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
+    ERROR = "error"
 
     RU_LABELS = {
         PENDING: "В ожидании",
         IN_PROGRESS: "В работе",
         COMPLETED: "Завершено",
+        ERROR: "Ошибка",
     }
 
     @classmethod
@@ -71,6 +73,7 @@ class InventorizationItem(Base):
     quantity_fact = Column(Integer, nullable=True, default=None)    # Фактическое количество (указывается при проверке)
 
     checked_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True) # Кто сверил
+    note = Column(String(500), nullable=True)                       # примечение
 
     session = relationship("InventorizationSession", back_populates="items")
 

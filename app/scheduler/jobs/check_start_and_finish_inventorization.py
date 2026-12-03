@@ -1,5 +1,7 @@
 import logging
 from datetime import datetime
+from typing import Optional
+
 from sqlalchemy import update, select, func, distinct
 from app.database.connection import async_session
 from app.database.crud_notifications import notify_inventory_started
@@ -138,7 +140,27 @@ async def complete_inventory_session_job(session_id: int):
         logger.error(f"[INVENTORY SCHEDULER] Ошибка при завершении сессии {session_id}: {e}", exc_info=True)
 
 
+def calculate_total_sessions(
+        asset_type_ids: Optional[list],
+        department_codes: Optional[list],
+        material_classes: Optional[list],
+) -> int:
+    """Вычисляет общее количество сессий, которые будут созданы (декартово произведение)."""
+    depts = department_codes if department_codes else [None]
+    classes = material_classes if material_classes else []
+    types = asset_type_ids if asset_type_ids else []
+
+    total = 0
+    for _ in depts:
+        if classes and types:
+            total += len(classes) * len(types)
+        else:
+            total += len(classes) + len(types) if (classes or types) else 1
+    return total
+
+
 async def create_inventory_sessions_job(
+        task_id: str,
         asset_type_ids: list = None,
         department_codes: list = None,
         material_classes: list = None,
@@ -148,19 +170,22 @@ async def create_inventory_sessions_job(
 ):
     """
     Фоновая задача для создания сессий инвентаризации.
-    Запускается планировщиком вместо прямого вызова из HTTP-запроса.
+    Обновляет статус задачи в БД по мере выполнения.
     """
-    # === ЛОКАЛЬНЫЙ ИМПОРТ для разрыва циклической зависимости ===
+    from app.database.inventorization.crud_inventory_creation_task import update_task_status
     from app.database.inventorization.crud_inventorization import create_inventory_sessions
-    # ============================================================
 
     logger.info(
         f"[INVENTORY BACKGROUND] Запуск фонового создания сессий. "
-        f"creator={creator_employee_id}, depts={department_codes}, "
-        f"types={asset_type_ids}, classes={material_classes}"
+        f"task_id={task_id}, creator={creator_employee_id}"
     )
 
     try:
+        # Обновляем статус на processing
+        async with async_session() as db:
+            await update_task_status(db=db, task_id=task_id, status=InventorizationStatus.IN_PROGRESS)
+
+        # Выполняем создание сессий
         async with async_session() as db:
             result = await create_inventory_sessions(
                 db=db,
@@ -170,20 +195,42 @@ async def create_inventory_sessions_job(
                 creator_employee_id=creator_employee_id,
                 start_date=start_date,
                 end_date=end_date,
+                task_id=task_id,
+            )
+            # Собираем ID созданных сессий
+            created_session_ids = [s.session_id for s in result if s and s.session_id]
+
+            # Обновляем статус на completed
+            await update_task_status(
+                db=db,
+                task_id=task_id,
+                status=InventorizationStatus.COMPLETED,
+                created_session_ids=created_session_ids,
             )
 
             if result:
                 logger.info(
-                    f"[INVENTORY BACKGROUND] Успешно создано {len(result)} сессий инвентаризации "
+                    f"[INVENTORY BACKGROUND] Успешно создано {len(result)} сессий "
                     f"пользователем {creator_employee_id}"
                 )
             else:
                 logger.warning(
                     f"[INVENTORY BACKGROUND] Не удалось создать ни одной сессии "
-                    f"по указанным параметрам (creator={creator_employee_id})"
+                    f"(creator={creator_employee_id})"
                 )
+
     except Exception as e:
         logger.error(
-            f"[INVENTORY BACKGROUND] Критическая ошибка при фоновом создании сессий: {e}",
+            f"[INVENTORY BACKGROUND] Критическая ошибка при создании сессий: {e}",
             exc_info=True
         )
+        try:
+            async with async_session() as db:
+                await update_task_status(
+                    db=db,
+                    task_id=task_id,
+                    status=InventorizationStatus.ERROR,
+                    error_message=str(e),
+                )
+        except Exception as update_err:
+            logger.error(f"[INVENTORY BACKGROUND] Не удалось обновить статус задачи: {update_err}")

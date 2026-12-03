@@ -27,6 +27,8 @@ from app.models.inventorization.Inventorization import InventorizationStatus
 from app.models.sap.SapDepartment import SapDepartment
 from app.models.sap.SapMaterialClass import SapMaterialClass
 from app.database.crud_notifications import notify_inventory_started, notify_inventory_completed
+from app.database.connection import async_session
+from app.database.inventorization.crud_inventory_creation_task import increment_task_progress
 from app.services.assets.asset_list_service import fetch_sap_materials, WITHOUT_TYPE_ASSET_ID
 
 logger = logging.getLogger(__name__)
@@ -269,7 +271,7 @@ async def get_inventory_items_by_session_id(
 
     return items, total
 
-# Создание нескольких сессий (декартово произведение)
+# Создание сессий
 async def create_inventory_sessions(
         db: AsyncSession,
         asset_type_ids: Optional[List[int]] = None,
@@ -278,16 +280,30 @@ async def create_inventory_sessions(
         creator_employee_id: Optional[str] = None,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
-) -> List[dict]:
-
+        task_id: Optional[str] = None,
+) -> List[InventorizationSession]:
     if not asset_type_ids and not department_codes and not material_classes:
-        raise ValueError("Необходимо указать хотя бы один из параметров: asset_type_ids, department_codes или material_classes!")
+        raise ValueError("Необходимо указать хотя бы один из параметров!")
 
     created_sessions_data = []
-
     depts = department_codes if department_codes else [None]
     classes = material_classes if material_classes else []
     types = asset_type_ids if asset_type_ids else []
+
+    # Вспомогательная функция для обновления прогресса через отдельную сессию БД
+    async def _update_progress(session_id: Optional[int] = None, failed: bool = False):
+        if not task_id:
+            return
+        try:
+            async with async_session() as progress_db:
+                await increment_task_progress(
+                    db=progress_db,
+                    task_id=task_id,
+                    session_id=session_id,
+                    failed=failed,
+                )
+        except Exception as e:
+            logger.warning(f"[INVENTORY] Не удалось обновить прогресс задачи {task_id}: {e}")
 
     for dept in depts:
         if classes and types:
@@ -301,10 +317,13 @@ async def create_inventory_sessions(
                         material_class=mc,
                         creator_employee_id=creator_employee_id,
                         start_date=start_date,
-                        end_date=end_date
+                        end_date=end_date,
                     )
                     if session_data is not None:
                         created_sessions_data.append(session_data)
+                        await _update_progress(session_id=session_data.session_id)
+                    else:
+                        await _update_progress(failed=True)
         else:
             logger.debug("Создаем сессии для каждого класса или типа по отдельности")
             for mc in classes:
@@ -315,10 +334,13 @@ async def create_inventory_sessions(
                     material_class=mc,
                     creator_employee_id=creator_employee_id,
                     start_date=start_date,
-                    end_date=end_date
+                    end_date=end_date,
                 )
                 if session_data is not None:
                     created_sessions_data.append(session_data)
+                    await _update_progress(session_id=session_data.session_id)
+                else:
+                    await _update_progress(failed=True)
 
             for at_id in types:
                 session_data = await _create_single_inventory_session(
@@ -328,10 +350,13 @@ async def create_inventory_sessions(
                     material_class=None,
                     creator_employee_id=creator_employee_id,
                     start_date=start_date,
-                    end_date=end_date
+                    end_date=end_date,
                 )
                 if session_data is not None:
                     created_sessions_data.append(session_data)
+                    await _update_progress(session_id=session_data.session_id)
+                else:
+                    await _update_progress(failed=True)
 
             if not classes and not types:
                 logger.debug("Создаем одну сессию только по департаменту")
@@ -342,10 +367,13 @@ async def create_inventory_sessions(
                     material_class=None,
                     creator_employee_id=creator_employee_id,
                     start_date=start_date,
-                    end_date=end_date
+                    end_date=end_date,
                 )
                 if session_data is not None:
                     created_sessions_data.append(session_data)
+                    await _update_progress(session_id=session_data.session_id)
+                else:
+                    await _update_progress(failed=True)
 
     return created_sessions_data
 
@@ -620,6 +648,28 @@ async def check_inventory_item(
         return True
 
     return False
+
+async def update_inventory_item_note(
+        db: AsyncSession,
+        session_id: int,
+        inventorization_id: int,
+        note: Optional[str],
+) -> bool:
+    """Обновить примечание к элементу инвентаризации."""
+    result = await db.execute(
+        select(InventorizationItem).where(
+            InventorizationItem.inventorization_id == inventorization_id,
+            InventorizationItem.session_id == session_id
+        )
+    )
+    item = result.scalar_one_or_none()
+
+    if not item:
+        return False
+
+    item.note = note
+    await db.commit()
+    return True
 
 async def complete_inventory_session(db: AsyncSession, session_id: int, updated_by: str) -> Optional[InventorizationSession]:
     session = await get_inventory_session_by_id(db, session_id)

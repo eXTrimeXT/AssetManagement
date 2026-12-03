@@ -435,7 +435,7 @@ from app.database.inventorization.crud_inventorization import (
 
 # Добавьте новый эндпоинт после check_item
 @router_inventorization.patch(
-    "/sessions/{session_id}/items/{item_id}/note",
+    "/sessions/{session_id}/items/{inventorization_id}/note",
     summary="Обновить примечание к элементу инвентаризации / Update Inventory Item Note",
     description=(
             "RU: Обновляет примечание (note) для указанного элемента инвентаризации. "

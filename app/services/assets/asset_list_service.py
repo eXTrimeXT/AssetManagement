@@ -375,6 +375,9 @@ def _apply_local_filters(
         query = query.where(AssetStatus.status == asset_status)
 
     if employee_id:
+        # Дополняем employee_id до нужной длины
+        if len(employee_id) < 10:
+            employee_id = '0'*(10-len(employee_id)) + employee_id
         emp_subq = (
             select(AssetAssignment.asset_id)
             .where(

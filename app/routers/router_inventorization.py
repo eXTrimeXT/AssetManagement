@@ -460,11 +460,11 @@ async def update_item_note(
     session = await get_inventory_session_by_id(db, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Сессия инвентаризации не найдена")
-    if session.status == InventorizationStatus.COMPLETED:
-        raise HTTPException(
-            status_code=400,
-            detail="Сессия уже завершена. Изменять элементы нельзя."
-        )
+    # if session.status == InventorizationStatus.COMPLETED:
+    #     raise HTTPException(
+    #         status_code=400,
+    #         detail="Сессия уже завершена. Изменять элементы нельзя."
+    #     )
 
     success = await update_inventory_item_note(
         db=db,

@@ -120,9 +120,7 @@ async def get_latest_task_by_employee(
         .where(InventoryCreationTask.employee_id == employee_id)
     )
 
-    if is_completed is True:
-        query = query.where(InventoryCreationTask.status == InventorizationStatus.COMPLETED)
-    elif is_completed is False:
+    if is_completed is False:
         query = query.where(InventoryCreationTask.status != InventorizationStatus.COMPLETED)
 
     query = query.order_by(InventoryCreationTask.created_at.desc()).limit(limit)

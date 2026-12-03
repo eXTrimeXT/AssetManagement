@@ -327,7 +327,7 @@ from typing import List
 )
 async def get_latest_creation_task(
         limit: int = Query(10, ge=1, le=100, description="Максимальное количество задач в ответе"),
-        is_completed: Optional[bool] = Query(True, description="Показать только задачи со статусом Completed"),
+        is_completed: Optional[bool] = Query(True, description="Показывать задачи со статусом Completed ?"),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_INVENTORY))

@@ -10,18 +10,17 @@ from app.schemas.permissions.DepartmentPermissionsResponse import DepartmentPerm
 router_permissions = APIRouter(prefix="/permissions", tags=["Permissions"])
 
 @router_permissions.get(
-    "/departments/available",
+    "/departments/",
     response_model=List[DepartmentPermissionsResponse],
     summary="Получить список доступных департаментов текущего пользователя",
     description=(
             "RU: Возвращает список департаментов, к которым у авторизованного пользователя есть доступ. "
-            "Проверка прав осуществляется через permission_checker на основе роли пользователя.\n\n"
             "- ADMIN и INVENTORY_COMMISSION видят ВСЕ департаменты.\n"
             "- VIEWER, ASSET_RESPONSIBLE, ASSETS_MANAGER видят свою иерархию (департамент + отдел + группа)."
     )
 )
 async def get_available_departments(
-        request: Request,  # <-- Передаём request для определения роли и scope
+        request: Request,  # Передаём request для определения роли и scope
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_ASSETS))

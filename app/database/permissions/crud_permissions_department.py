@@ -70,7 +70,8 @@ async def get_available_departments_for_user(
         result_list.append({
             "department": row.department or "",
             "department_code": row.department_code or "",
-            "name_group": f"Активы {row.name_group or base_str}"
+            # "name_group": f"Активы {row.name_group or base_str}"
+            "name_group": row.name_group or ""
         })
 
     return result_list

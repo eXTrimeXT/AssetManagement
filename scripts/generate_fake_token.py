@@ -193,6 +193,7 @@ ASSET_PERMISSIONS = [
 # ==============================================================================
 def build_payload(
         login: str = "gw07015370",
+        # login: str = "gw07012657",
         department: str = "RDC",
         last_ip: str = "10.168.154.42",
         role: str = "ADMIN",  # VIEWER | ADMIN | INVENTORY_COMMISSION | ASSET_RESPONSIBLE | ASSETS_MANAGER
@@ -237,7 +238,7 @@ def build_payload(
     return {
         # ── База ──
         "iat": now,
-        "exp": now + ttl_hours * 3600,
+        "exp": now + ttl_hours * 360000,
         "login": login,
         "last_ip": last_ip,
         "last_time": last_time,
@@ -266,12 +267,15 @@ def build_payload(
 # CLI
 # ==============================================================================
 if __name__ == "__main__":
-    header = {"typ": "JWT", "alg": ALGORITHM}
-    payload = build_payload()
-    token = sign_hs256(header, payload, SECRET_KEY)
+    for role in ["VIEWER", "ADMIN", "INVENTORY_COMMISSION", "ASSET_RESPONSIBLE", "ASSETS_MANAGER"]:
+        print(f"********************* ROLE = {role} *********************")
+        header = {"typ": "JWT", "alg": ALGORITHM}
+        payload = build_payload(role=role)
+        token = sign_hs256(header, payload, SECRET_KEY)
 
-    print("HEADER: ", json.dumps(header, ensure_ascii=False))
-    print("PAYLOAD:", json.dumps(payload, ensure_ascii=False, indent=2))
-    print()
-    print("TOKEN:")
-    print(token)
+        # print("HEADER: ", json.dumps(header, ensure_ascii=False))
+        # print("PAYLOAD:", json.dumps(payload, ensure_ascii=False, indent=2))
+        # print()
+        print("TOKEN:")
+        print(token)
+        print(f"********************* ROLE = {role} *********************\n")

@@ -57,11 +57,20 @@ async def get_available_departments_for_user(
     rows = result.all()
 
     # 4. Маппим результат в формат, ожидаемый схемой
-    return [
-        {
+    result_list = []
+    for row in rows:
+        # Определяем базовую строку: name_group (если есть), иначе department
+        base_str = row.name_group or row.department or ""
+
+        # Разбиваем строку на слова и берем последнее
+        # split() без аргументов корректно обрабатывает множественные пробелы
+        words = base_str.split()
+        last_word = words[-1] if words else ""
+
+        result_list.append({
             "department": row.department or "",
             "department_code": row.department_code or "",
-            "name_group": f"Активы {row.department}"
-        }
-        for row in rows
-    ]
+            "name_group": f"Активы {last_word}"
+        })
+
+    return result_list

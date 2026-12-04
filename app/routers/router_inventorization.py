@@ -3,7 +3,7 @@ import uuid
 from datetime import date
 from typing import Optional, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 from datetime import datetime
@@ -37,7 +37,7 @@ from app.database.inventorization.crud_inventorization import (
 )
 from app.services.auth.auth_service import require_authorized_user
 from app.schemas.PaginationResponse import PaginatedResponse
-from app.services.auth.permission_checker import require_capability, Capability
+from app.services.auth.permission_checker import require_capability, Capability, resolve_cost_center_filter
 from app.scheduler.scheduler import async_scheduler
 from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job
 from app.models.inventorization.Inventorization import InventorizationStatus
@@ -60,6 +60,7 @@ router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inve
     )
 )
 async def get_sessions(
+        request: Request,
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
         page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
         session_id: int = Query(None, description="Поиск по id"),
@@ -103,10 +104,33 @@ async def get_sessions(
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
+    # === ФИЛЬТРАЦИЯ ДЕПАРТАМЕНТОВ ПО ПРАВАМ ПОЛЬЗОВАТЕЛЯ ===
+    # resolve_cost_center_filter учитывает scope роли:
+    # - ADMIN / INVENTORY_COMMISSION -> все департаменты
+    # - VIEWER / ASSET_RESPONSIBLE / ASSETS_MANAGER -> только своя иерархия (деп + отдел + группа)
+    filtered_codes = await resolve_cost_center_filter(
+        db=db,
+        request=request,
+        requested_codes=department_codes,
+        action="read"
+    )
+
+    if filtered_codes == "NO_ACCESS":
+        # У пользователя нет доступа ни к одному департаменту — возвращаем пустой список
+        return PaginatedResponse(
+            items=[],
+            total=0,
+            page=page,
+            page_size=page_size,
+            total_pages=0,
+            has_next=False,
+            has_previous=False,
+        )
+
     # Парсим мультивыборные строки в списки
     dept_codes_list = None
-    if department_codes:
-        dept_codes_list = [c.strip().upper() for c in department_codes.split(";") if c.strip()]
+    if filtered_codes:
+        dept_codes_list = [c.strip().upper() for c in filtered_codes.split(";") if c.strip()]
 
     type_ids_list = None
     if asset_type_ids:
@@ -197,6 +221,7 @@ async def get_session_items(
     summary="Запустить создание сессий инвентаризации (фоновая задача)",
 )
 async def start_session(
+        request: Request,
         data: InventorizationSessionObj,
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
@@ -216,6 +241,23 @@ async def start_session(
 
     if data.obj.start_date > data.obj.end_date:
         raise HTTPException(status_code=400, detail="Дата начала не может быть позже даты окончания.")
+
+    # === ФИЛЬТРАЦИЯ ДЕПАРТАМЕНТОВ ПО ПРАВАМ ПОЛЬЗОВАТЕЛЯ ===
+    if data.obj.department_codes:
+        requested_codes = ";".join(data.obj.department_codes)
+        filtered_codes = await resolve_cost_center_filter(
+            db=db,
+            request=request,
+            requested_codes=requested_codes,
+            action="write"
+        )
+        if filtered_codes == "NO_ACCESS":
+            raise HTTPException(
+                status_code=403,
+                detail="Нет прав на создание инвентаризации для указанных департаментов"
+            )
+        # Обновляем список департаментов на отфильтрованный
+        data.obj.department_codes = [c.strip().upper() for c in filtered_codes.split(";") if c.strip()]
 
     # Вычисляем общее количество сессий, которые будут созданы
     total_sessions = calculate_total_sessions(

@@ -16,7 +16,8 @@ from app.schemas.inventorization.InventorizationSchemas import (
     InventorizationReportResponse,
     InventorizationDiscrepanciesResponse,
     InventorizationSessionObj,
-    UpdateItemNoteRequest
+    UpdateItemNoteRequest,
+    InventoryItemSearchResult,
 )
 from app.database.inventorization.crud_inventory_creation_task import (
     create_inventory_creation_task,
@@ -25,6 +26,7 @@ from app.database.inventorization.crud_inventory_creation_task import (
 )
 from app.database.inventorization.crud_inventorization import (
     check_inventory_item,
+    search_sessions_by_item_identifiers,
     complete_inventory_session,
     get_inventory_sessions_list,
     get_inventory_items_by_session_id,
@@ -33,7 +35,8 @@ from app.database.inventorization.crud_inventorization import (
     get_inventorization_discrepancies,
     delete_inventorization_session,
     export_inventory_session_to_excel,
-    update_inventory_item_note, migrate_asset_type_name_to_separate_columns
+    update_inventory_item_note,
+    migrate_asset_type_name_to_separate_columns
 )
 from app.services.auth.auth_service import require_authorized_user, get_token_from_request
 from app.schemas.PaginationResponse import PaginatedResponse
@@ -499,6 +502,43 @@ async def check_item(
         raise HTTPException(status_code=404, detail="Актив не найден в этой сессии инвентаризации")
 
     return {"message": "success"}
+
+
+@router_inventorization.get(
+    "/items/search",
+    response_model=List[InventoryItemSearchResult],
+    summary="Глобальный поиск сессий по идентификаторам актива (для QR-сканера)",
+    description=(
+            "RU: Ищет все сессии инвентаризации, содержащие актив с указанным серийным, "
+            "инвентарным или SAP-номером (material_id). Поиск выполняется глобально, "
+            "независимо от session_id. Идеально подходит для Android-приложения при сканировании QR-кода.\n\n"
+            "Достаточно указать хотя бы один из параметров."
+    )
+)
+async def search_item_across_sessions(
+        serial_number: Optional[str] = Query(None, description="Серийный номер актива"),
+        inventory_id: Optional[str] = Query(None, description="Инвентарный номер актива"),
+        material_id: Optional[str] = Query(None, description="SAP-номер (material_id) актива"),
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
+):
+    if not any([serial_number, inventory_id, material_id]):
+        raise HTTPException(
+            status_code=400,
+            detail="Необходимо указать хотя бы один параметр: serial_number, inventory_id или material_id"
+        )
+
+    try:
+        results = await search_sessions_by_item_identifiers(
+            db=db,
+            serial_number=serial_number,
+            inventory_id=inventory_id,
+            material_id=material_id,
+        )
+        return results
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 # Добавьте новый эндпоинт после check_item

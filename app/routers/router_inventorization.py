@@ -33,11 +33,11 @@ from app.database.inventorization.crud_inventorization import (
     get_inventorization_discrepancies,
     delete_inventorization_session,
     export_inventory_session_to_excel,
-    update_inventory_item_note
+    update_inventory_item_note, migrate_asset_type_name_to_separate_columns
 )
-from app.services.auth.auth_service import require_authorized_user
+from app.services.auth.auth_service import require_authorized_user, get_token_from_request
 from app.schemas.PaginationResponse import PaginatedResponse
-from app.services.auth.permission_checker import require_capability, Capability, resolve_cost_center_filter
+from app.services.auth.permission_checker import require_capability, Capability, resolve_cost_center_filter, _get_user_role, Role
 from app.scheduler.scheduler import async_scheduler
 from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job
 from app.models.inventorization.Inventorization import InventorizationStatus
@@ -312,6 +312,41 @@ async def start_session(
         "creator_employee_id": current_user.employee_id,
     }
 
+
+@router_inventorization.post(
+    "/sessions/migrate-asset-type-name",
+    summary="Миграция старого формата asset_type_name в отдельные столбцы",
+    description=(
+            "RU: Запускает миграцию существующих записей сессий инвентаризации. "
+            "Заполняет новые столбцы `department_name`, `department_shortname`, `asset_type_display_name` "
+            "на основе связанных данных из SapDepartment и AssetType. "
+            "Доступно только администраторам (роль ADMIN).\n\n"
+            "EN: Migrates existing inventory session records. "
+            "Fills new columns based on related data from SapDepartment and AssetType. "
+            "Only available to administrators (ADMIN role)."
+    ),
+)
+async def migrate_asset_type_name(
+        request: Request,
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+):
+    # Проверка роли ADMIN
+    token = await get_token_from_request(request)
+    role = _get_user_role(token)
+    if role != Role.ADMIN:
+        raise HTTPException(
+            status_code=403,
+            detail="Миграция доступна только администраторам (роль ADMIN)"
+        )
+
+    result = await migrate_asset_type_name_to_separate_columns(db=db)
+
+    return {
+        "success": True,
+        "message": "Миграция завершена",
+        "statistics": result,
+    }
 
 @router_inventorization.get(
     "/sessions/creation-tasks/{task_id}/status",

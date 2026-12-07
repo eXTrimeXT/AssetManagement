@@ -25,23 +25,28 @@ class InventorizationStatus:
 
 class InventorizationSession(Base):
     __tablename__ = "inventorization_sessions"
+
     session_id = Column(Integer, primary_key=True, index=True)
     asset_type_id = Column(Integer, ForeignKey("asset_types.asset_type_id"), nullable=True)
     department_codes = Column(String(500), nullable=True)
+
+    # === НОВЫЕ ОТДЕЛЬНЫЕ СТОЛБЦЫ ===
+    department_name = Column(String(500), nullable=True)         # Название департамента (например, "Департамент информационных технологий")
+    department_shortname = Column(String(100), nullable=True)    # Аббревиатура (например, "RDC")
+    asset_type_display_name = Column(String(500), nullable=True) # Отображаемое имя типа (например, "Без типа")
+
+    # Старое поле (оставляем для обратной совместимости)
     asset_type_name = Column(String(500), nullable=True)
     asset_type_en_name = Column(String(500), nullable=True)
-    status = Column(String(50), default=InventorizationStatus.PENDING)          # по умолчанию в ожидании
 
-    created_at = Column(DateTime(timezone=True), server_default=func.now())     # Дата и время создания заявки*
-    start_date = Column(DateTime(timezone=True), nullable=True)                 # Дата и время начала ивентаризации
-    end_date = Column(DateTime(timezone=True), nullable=True)                   # Дата и время завершения инвентаризации
-
-    created_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True) # Кто создал
+    status = Column(String(50), default=InventorizationStatus.PENDING)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    start_date = Column(DateTime(timezone=True), nullable=True)
+    end_date = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True)
 
     items = relationship("InventorizationItem", back_populates="session", cascade="all, delete-orphan")
     asset_type = relationship("AssetType", foreign_keys=[asset_type_id])
-
-    # ДОБАВЛЯЕМ СВЯЗЬ с таблицей сотрудников (lazy="selectin" предотвращает N+1 запросы)
     creator = relationship("Employee", foreign_keys=[created_by], lazy="selectin")
 
     @property

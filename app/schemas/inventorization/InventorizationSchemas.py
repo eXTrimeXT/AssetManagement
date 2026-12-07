@@ -40,12 +40,19 @@ class InventorizationSessionResponse(BaseModel):
     session_id: Optional[int] = None
     asset_type_id: Optional[int] = None
     department_codes: Optional[str] = None
+
+    # Новые отдельные поля
+    department_name: Optional[str] = None
+    department_shortname: Optional[str] = None
+    asset_type_display_name: Optional[str] = None
+
+    # Старое поле (для обратной совместимости)
     asset_type_name: Optional[str] = None
     asset_type_en_name: Optional[str] = None
+
     status: Optional[str] = None
     status_ru: Optional[str] = None
     created_at: datetime
-    # items: List[InventorizationItemResponse] = []
     start_date: Optional[datetime] = None
     end_date: Optional[datetime] = None
     created_by: Optional[str] = None

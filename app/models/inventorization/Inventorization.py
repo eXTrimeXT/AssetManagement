@@ -31,9 +31,11 @@ class InventorizationSession(Base):
     department_codes = Column(String(500), nullable=True)
 
     # === НОВЫЕ ОТДЕЛЬНЫЕ СТОЛБЦЫ ===
-    department_name = Column(String(500), nullable=True)         # Название департамента (например, "Департамент информационных технологий")
-    department_shortname = Column(String(100), nullable=True)    # Аббревиатура (например, "RDC")
-    asset_type_display_name = Column(String(500), nullable=True) # Отображаемое имя типа (например, "Без типа")
+    department_name = Column(String(500), nullable=True)         # Название департамента
+    department_shortname = Column(String(100), nullable=True)    # Аббревиатура департамента
+    material_class_name = Column(String(500), nullable=True)     # Название класса материалов
+    material_class_code = Column(String(100), nullable=True)     # Код класса материалов
+    asset_type_display_name = Column(String(500), nullable=True) # Отображаемое имя типа актива
 
     # Старое поле (оставляем для обратной совместимости)
     asset_type_name = Column(String(500), nullable=True)

@@ -44,6 +44,8 @@ class InventorizationSessionResponse(BaseModel):
     # Новые отдельные поля
     department_name: Optional[str] = None
     department_shortname: Optional[str] = None
+    material_class_name: Optional[str] = None
+    material_class_code: Optional[str] = None
     asset_type_display_name: Optional[str] = None
 
     # Старое поле (для обратной совместимости)

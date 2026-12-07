@@ -1,4 +1,5 @@
 import io
+import re
 from datetime import datetime, date
 from typing import Optional, Sequence, Tuple, List
 
@@ -11,12 +12,7 @@ from sqlalchemy.orm import selectinload
 from fastapi.responses import StreamingResponse
 
 from apscheduler.triggers.date import DateTrigger
-
 from app.scheduler.scheduler import async_scheduler
-# from app.scheduler.jobs.check_start_and_finish_inventorization import (
-#     start_inventory_session_job,
-#     complete_inventory_session_job
-# )
 
 from app.models.zup.employee import Employee
 from app.models.inventorization.Inventorization import InventorizationSession, InventorizationItem
@@ -196,6 +192,8 @@ async def get_inventory_sessions_list(
             # Новые отдельные поля
             "department_name": session.department_name,
             "department_shortname": session.department_shortname,
+            "material_class_name": session.material_class_name,
+            "material_class_code": session.material_class_code,
             "asset_type_display_name": session.asset_type_display_name,
             # Старое поле (для обратной совместимости)
             "asset_type_name": session.asset_type_name,
@@ -627,6 +625,8 @@ async def _create_single_inventory_session(
     # === 1. СБОР ОТДЕЛЬНЫХ КОМПОНЕНТ ИМЕНИ ===
     department_name_value: Optional[str] = None
     department_shortname_value: Optional[str] = None
+    material_class_name_value: Optional[str] = None
+    material_class_code_value: Optional[str] = None
     asset_type_display_name_value: Optional[str] = None
     asset_type_en_name = "combined_or_none"
 
@@ -651,7 +651,9 @@ async def _create_single_inventory_session(
         )
         sap_material_class = sap_material_class_result.scalar_one_or_none()
         if sap_material_class:
+            material_class_name_value = sap_material_class.material_class_name
             name_parts.append(f"Класс: {sap_material_class.material_class_name}")
+        material_class_code_value = material_class
         name_parts.append(f"Код класса: {material_class}")
 
     if asset_type_id is not None:
@@ -775,6 +777,8 @@ async def _create_single_inventory_session(
         # Новые отдельные столбцы
         department_name=department_name_value,
         department_shortname=department_shortname_value,
+        material_class_name=material_class_name_value,
+        material_class_code=material_class_code_value,
         asset_type_display_name=asset_type_display_name_value,
         # Старое поле для обратной совместимости
         asset_type_name=session_asset_type_name,
@@ -842,12 +846,10 @@ async def migrate_asset_type_name_to_separate_columns(
 ) -> dict:
     """
     Миграция старых записей InventorizationSession:
-    заполняет новые столбцы department_name, department_shortname, asset_type_display_name
-    на основе связанных данных из SapDepartment и AssetType.
-
-    Возвращает статистику: сколько обработано, сколько обновлено, сколько пропущено.
+    заполняет новые столбцы department_name, department_shortname,
+    material_class_name, material_class_code, asset_type_display_name
+    на основе связанных данных и парсинга старого поля asset_type_name.
     """
-    # Получаем все сессии
     result = await db.execute(select(InventorizationSession))
     sessions = result.scalars().all()
 
@@ -863,6 +865,7 @@ async def migrate_asset_type_name_to_separate_columns(
                     session.department_name
                     and session.department_shortname
                     and session.asset_type_display_name
+                    and (session.material_class_name or not session.material_class_code)
             ):
                 skipped += 1
                 continue
@@ -870,7 +873,6 @@ async def migrate_asset_type_name_to_separate_columns(
             changed = False
 
             # === 1. Заполняем department_name и department_shortname ===
-            # Берём первый код из department_codes (формат: "RU01050099" или "RU01050099,RU01050019")
             if session.department_codes and (not session.department_name or not session.department_shortname):
                 first_code = session.department_codes.split(",")[0].strip().upper()
                 if first_code:
@@ -886,9 +888,28 @@ async def migrate_asset_type_name_to_separate_columns(
                             session.department_shortname = sap_dept.department_shortname
                             changed = True
 
-            # === 2. Заполняем asset_type_display_name ===
+            # === 2. Заполняем material_class_name и material_class_code ===
+            # Пытаемся извлечь код класса из asset_type_name (формат: "Код класса: R0803010")
+            if session.asset_type_name and not session.material_class_code:
+                code_match = re.search(r"Код класса:\s*([A-Za-z0-9]+)", session.asset_type_name)
+                if code_match:
+                    session.material_class_code = code_match.group(1).strip()
+                    changed = True
+
+            # Если код класса есть, ищем название в SapMaterialClass
+            if session.material_class_code and not session.material_class_name:
+                mc_result = await db.execute(
+                    select(SapMaterialClass).where(
+                        SapMaterialClass.material_class == session.material_class_code
+                    )
+                )
+                sap_mc = mc_result.scalar_one_or_none()
+                if sap_mc:
+                    session.material_class_name = sap_mc.material_class_name
+                    changed = True
+
+            # === 3. Заполняем asset_type_display_name ===
             if session.asset_type_id is not None and not session.asset_type_display_name:
-                # asset_type_id == 0 или None — это "Без типа"
                 if session.asset_type_id == 0:
                     session.asset_type_display_name = "Без типа"
                     changed = True
@@ -910,7 +931,6 @@ async def migrate_asset_type_name_to_separate_columns(
             logger.error(f"[MIGRATION] Ошибка при обработке сессии {session.session_id}: {e}", exc_info=True)
             errors += 1
 
-    # Сохраняем все изменения одной транзакцией
     await db.commit()
 
     logger.info(

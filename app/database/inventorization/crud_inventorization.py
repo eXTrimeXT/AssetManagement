@@ -787,7 +787,7 @@ async def search_sessions_by_item_identifiers(
         or_conditions.append(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
     if inventory_id:
         # or_conditions.append(func.lower(InventorizationItem.inventory_id) == inventory_id.strip().lower())
-        or_conditions.append(InventorizationItem.inventory_id.ilikte(f"%{inventory_id}%"))
+        or_conditions.append(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
     if material_id:
         # or_conditions.append(func.lower(InventorizationItem.material_id) == material_id.strip().lower())
         or_conditions.append(InventorizationItem.material_id.ilike(f"%{material_id}%"))

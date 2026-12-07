@@ -403,6 +403,7 @@ async def _create_single_inventory_session(
         if sap_department:
             name_parts.append(f"Департамент: {sap_department.department_name}")
         name_parts.append(f"Код департамента: {department_code}")
+        name_parts.append(f"Аббревиатура департамента: {sap_department.department_shortname}")
 
     if material_class:
         sap_material_class_result = await db.execute(select(SapMaterialClass).where(SapMaterialClass.material_class == material_class))

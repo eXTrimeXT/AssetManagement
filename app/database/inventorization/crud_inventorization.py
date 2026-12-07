@@ -860,12 +860,15 @@ async def migrate_asset_type_name_to_separate_columns(
 
     for session in sessions:
         try:
-            # Если все новые поля уже заполнены — пропускаем
+            # 1. Проверяем, есть ли вообще упоминание класса в старой строке
+            has_class_in_old = session.asset_type_name and "Код класса:" in session.asset_type_name
+
+            # 2. Условие пропуска: основные поля заполнены, И (если класс был в старой строке, то он тоже заполнен)
             if (
                     session.department_name
                     and session.department_shortname
                     and session.asset_type_display_name
-                    and (session.material_class_name or not session.material_class_code)
+                    and (not has_class_in_old or (session.material_class_code and session.material_class_name))
             ):
                 skipped += 1
                 continue
@@ -889,24 +892,26 @@ async def migrate_asset_type_name_to_separate_columns(
                             changed = True
 
             # === 2. Заполняем material_class_name и material_class_code ===
-            # Пытаемся извлечь код класса из asset_type_name (формат: "Код класса: R0803010")
-            if session.asset_type_name and not session.material_class_code:
-                code_match = re.search(r"Код класса:\s*([A-Za-z0-9]+)", session.asset_type_name)
-                if code_match:
-                    session.material_class_code = code_match.group(1).strip()
-                    changed = True
+            # Делаем это только если класс действительно присутствовал в старой строке
+            if session.asset_type_name and has_class_in_old:
+                # Пытаемся извлечь код класса, если его еще нет
+                if not session.material_class_code:
+                    code_match = re.search(r"Код класса:\s*([A-Za-z0-9]+)", session.asset_type_name)
+                    if code_match:
+                        session.material_class_code = code_match.group(1).strip()
+                        changed = True
 
-            # Если код класса есть, ищем название в SapMaterialClass
-            if session.material_class_code and not session.material_class_name:
-                mc_result = await db.execute(
-                    select(SapMaterialClass).where(
-                        SapMaterialClass.material_class == session.material_class_code
+                # Если код класса есть (или только что извлекли), ищем название, если его нет
+                if session.material_class_code and not session.material_class_name:
+                    mc_result = await db.execute(
+                        select(SapMaterialClass).where(
+                            SapMaterialClass.material_class == session.material_class_code
+                        )
                     )
-                )
-                sap_mc = mc_result.scalar_one_or_none()
-                if sap_mc:
-                    session.material_class_name = sap_mc.material_class_name
-                    changed = True
+                    sap_mc = mc_result.scalar_one_or_none()
+                    if sap_mc:
+                        session.material_class_name = sap_mc.material_class_name
+                        changed = True
 
             # === 3. Заполняем asset_type_display_name ===
             if session.asset_type_id is not None and not session.asset_type_display_name:

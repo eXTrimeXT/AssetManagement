@@ -70,25 +70,11 @@ async def get_inventory_sessions_list(
         start_date_to: Optional[date] = None,
         end_date_from: Optional[date] = None,
         end_date_to: Optional[date] = None,
+        # === НОВЫЕ ПАРАМЕТРЫ ДЛЯ ПОИСКА ПО АКТИВАМ ===
+        serial_number: Optional[str] = None,
+        inventory_id: Optional[str] = None,
+        material_id: Optional[str] = None,
 ) -> dict:
-    """
-    Получить пагинированный список сессий инвентаризации с фильтрами.
-
-    :param db: Подключение к БД
-    :param page: Номер страницы
-    :param page_size: Размер страницы
-    :param session_id: Фильтр по id сессии
-    :param status: Фильтр по статусу (pending, in_progress, completed)
-    :param department_codes: Список кодов департаментов (мультивыбор)
-    :param asset_type_ids: Список ID типов активов (мультивыбор)
-    :param material_classes: Список кодов классов материалов (мультивыбор, поиск по подстроке)
-    :param creator_name_like: Поиск по ФИО создателя (частичное совпадение)
-    :param start_date_from: Сессии, начавшиеся не раньше этой даты
-    :param start_date_to: Сессии, начавшиеся не позже этой даты
-    :param end_date_from: Сессии, заканчивающиеся не раньше этой даты
-    :param end_date_to: Сессии, заканчивающиеся не позже этой даты
-    """
-    # Базовый запрос с JOIN для имени создателя
     query = (
         select(
             InventorizationSession,
@@ -102,33 +88,20 @@ async def get_inventory_sessions_list(
         .outerjoin(Employee, InventorizationSession.created_by == Employee.employee_id)
     )
 
-    # === ПРИМЕНЕНИЕ ФИЛЬТРОВ ===
-
     if session_id:
         query = query.where(InventorizationSession.session_id == session_id)
-
-    # Фильтр по статусу
     if status:
         query = query.where(InventorizationSession.status == status)
-
-    # Мультивыбор по департаментам (точное совпадение с одним из)
     if department_codes:
         query = query.where(InventorizationSession.department_codes.in_(department_codes))
-
-    # Мультивыбор по типам активов
     if asset_type_ids:
         query = query.where(InventorizationSession.asset_type_id.in_(asset_type_ids))
-
-    # Мультивыбор по классам материалов (поиск по подстроке в asset_type_name)
-    # Класс хранится в строке вида "Класс: R1006000", поэтому ищем через OR
     if material_classes:
         class_conditions = [
             InventorizationSession.asset_type_name.ilike(f"%{mc}%")
             for mc in material_classes
         ]
         query = query.where(or_(*class_conditions))
-
-    # Фильтр по имени создателя (частичное совпадение)
     if creator_name_like:
         search_pattern = f"%{creator_name_like}%"
         query = query.where(
@@ -136,33 +109,37 @@ async def get_inventory_sessions_list(
                 Employee.last_name.ilike(search_pattern),
                 Employee.first_name.ilike(search_pattern),
                 Employee.middle_name.ilike(search_pattern),
-                func.concat_ws(
-                    ' ',
-                    Employee.last_name,
-                    Employee.first_name,
-                    Employee.middle_name
-                ).ilike(search_pattern)
+                func.concat_ws(' ', Employee.last_name, Employee.first_name, Employee.middle_name).ilike(search_pattern)
             )
         )
-
-    # Фильтр по диапазону дат начала
     if start_date_from:
         query = query.where(InventorizationSession.start_date >= start_date_from)
     if start_date_to:
         query = query.where(InventorizationSession.start_date <= start_date_to)
-
-    # Фильтр по диапазону дат окончания
     if end_date_from:
         query = query.where(InventorizationSession.end_date >= end_date_from)
     if end_date_to:
         query = query.where(InventorizationSession.end_date <= end_date_to)
 
-    # === ПОДСЧЕТ ОБЩЕГО КОЛИЧЕСТВА ===
+    # === НОВАЯ ЛОГИКА: ФИЛЬТРАЦИЯ ПО АКТИВАМ ЧЕРЕЗ EXISTS ===
+    # Используем EXISTS, чтобы избежать дублирования строк сессий при JOIN и не сломать пагинацию
+    if serial_number or inventory_id or material_id:
+        item_exists_query = select(InventorizationItem.session_id).where(
+            InventorizationItem.session_id == InventorizationSession.session_id
+        )
+        if serial_number:
+            item_exists_query = item_exists_query.where(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
+        if inventory_id:
+            item_exists_query = item_exists_query.where(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
+        if material_id:
+            item_exists_query = item_exists_query.where(InventorizationItem.material_id.ilike(f"%{material_id}%"))
+
+        query = query.where(item_exists_query.exists())
+
     count_query = select(func.count()).select_from(query.subquery())
     total_result = await db.execute(count_query)
     total = total_result.scalar() or 0
 
-    # === ПАГИНАЦИЯ ===
     offset = (page - 1) * page_size
     query = (
         query
@@ -170,17 +147,14 @@ async def get_inventory_sessions_list(
         .offset(offset)
         .limit(page_size)
     )
-
     result = await db.execute(query)
     rows = result.all()
 
-    # === ФОРМИРОВАНИЕ ОТВЕТА ===
     status_map = {
         "pending": "Ожидает начала",
         "in_progress": "В работе",
         "completed": "Завершена"
     }
-
     sessions_data = []
     for row in rows:
         session = row[0]
@@ -189,13 +163,11 @@ async def get_inventory_sessions_list(
             "session_id": session.session_id,
             "asset_type_id": session.asset_type_id,
             "department_codes": session.department_codes,
-            # Новые отдельные поля
             "department_name": session.department_name,
             "department_shortname": session.department_shortname,
             "material_class_name": session.material_class_name,
             "material_class_code": session.material_class_code,
             "asset_type_display_name": session.asset_type_display_name,
-            # Старое поле (для обратной совместимости)
             "asset_type_name": session.asset_type_name,
             "asset_type_en_name": session.asset_type_en_name,
             "status": session.status,
@@ -206,9 +178,7 @@ async def get_inventory_sessions_list(
             "created_by": session.created_by,
             "created_by_full_name": creator_full_name,
         })
-
     total_pages = (total + page_size - 1) // page_size if total > 0 else 0
-
     return {
         "items": sessions_data,
         "total": total,
@@ -766,70 +736,6 @@ async def check_inventory_item(
         return True
 
     return False
-
-async def search_sessions_by_item_identifiers(
-        db: AsyncSession,
-        serial_number: Optional[str] = None,
-        inventory_id: Optional[str] = None,
-        material_id: Optional[str] = None,
-) -> List[dict]:
-    """
-    Глобальный поиск сессий инвентаризации по идентификаторам актива.
-    Возвращает список всех сессий, где присутствует данный актив.
-    """
-    if not any([serial_number, inventory_id, material_id]):
-        raise ValueError("Необходимо указать хотя бы один идентификатор: serial_number, inventory_id или material_id")
-
-    # Формируем условия поиска (регистронезависимое точное совпадение с trim'ом пробелов)
-    or_conditions = []
-    if serial_number:
-        # or_conditions.append(func.lower(InventorizationItem.serial_number) == serial_number.strip().lower())
-        or_conditions.append(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
-    if inventory_id:
-        # or_conditions.append(func.lower(InventorizationItem.inventory_id) == inventory_id.strip().lower())
-        or_conditions.append(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
-    if material_id:
-        # or_conditions.append(func.lower(InventorizationItem.material_id) == material_id.strip().lower())
-        or_conditions.append(InventorizationItem.material_id.ilike(f"%{material_id}%"))
-
-    # Запрос с JOIN, сортируем по дате создания сессии (сначала новые)
-    query = (
-        select(InventorizationSession, InventorizationItem)
-        .join(InventorizationItem, InventorizationSession.session_id == InventorizationItem.session_id)
-        .where(or_(*or_conditions))
-        .order_by(InventorizationSession.created_at.desc())
-    )
-
-    result = await db.execute(query)
-    rows = result.all()
-
-    status_map = {
-        "pending": "Ожидает начала",
-        "in_progress": "В работе",
-        "completed": "Завершена"
-    }
-
-    search_results = []
-    for row in rows:
-        session = row[0]
-        item = row[1]
-        search_results.append({
-            "session_id": session.session_id,
-            "session_status": session.status,
-            "session_status_ru": status_map.get(session.status, "Неизвестно"),
-            "department_codes": session.department_codes,
-            "asset_type_name": session.asset_type_name,
-            "inventorization_id": item.inventorization_id,
-            "asset_name": item.asset_name,
-            "serial_number": item.serial_number,
-            "inventory_id": item.inventory_id,
-            "material_id": item.material_id,
-            "is_checked": item.is_checked,
-            "quantity": item.quantity,
-            "quantity_fact": item.quantity_fact,
-        })
-
-    return search_results
 
 async def update_inventory_item_note(
         db: AsyncSession,

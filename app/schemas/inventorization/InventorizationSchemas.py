@@ -117,24 +117,3 @@ class InventorizationDiscrepanciesResponse(BaseModel):
     session_id: int
     total_discrepancies: int
     items: List[InventorizationItemDiscrepancy]
-
-# Поиск актива в любой сессии инвентаризации (для QR-кода)
-class InventoryItemSearchResult(BaseModel):
-    # Данные сессии
-    session_id: int
-    session_status: str
-    session_status_ru: str
-    department_codes: Optional[str] = None
-    asset_type_name: Optional[str] = None
-
-    # Данные найденного элемента
-    inventorization_id: int
-    asset_name: str
-    serial_number: Optional[str] = None
-    inventory_id: Optional[str] = None
-    material_id: Optional[str] = None
-    is_checked: bool
-    quantity: Optional[int] = None
-    quantity_fact: Optional[int] = None
-
-    model_config = ConfigDict(from_attributes=True)

@@ -31,11 +31,12 @@ class InventorizationSession(Base):
     department_codes = Column(String(), nullable=True)
 
     # === НОВЫЕ ОТДЕЛЬНЫЕ СТОЛБЦЫ ===
-    department_name = Column(String(), nullable=True)         # Название департамента
-    department_shortname = Column(String(), nullable=True)    # Аббревиатура департамента
-    material_class_name = Column(String(), nullable=True)     # Название класса материалов
-    material_class_code = Column(String(), nullable=True)     # Код класса материалов
-    asset_type_display_name = Column(String(), nullable=True) # Отображаемое имя типа актива
+    department_name = Column(String(), nullable=True)           # Название департамента
+    department_shortname = Column(String(), nullable=True)      # Аббревиатура департамента
+    material_class_name = Column(String(), nullable=True)       # Название класса материалов
+    material_class_code = Column(String(), nullable=True)       # Код класса материалов
+    asset_type_display_name = Column(String(), nullable=True)   # Отображаемое имя типа актива
+    subject_to_inventory = Column(Boolean, default=False)       # Входят ли активы в инвентаризационную опись ?
 
     # Старое поле (оставляем для обратной совместимости)
     asset_type_name = Column(String(), nullable=True)

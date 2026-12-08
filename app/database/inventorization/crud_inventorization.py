@@ -1142,6 +1142,7 @@ async def _create_single_inventory_session(
         created_by=creator_employee_id,
         start_date=start_date,
         end_date=end_date,
+        subject_to_inventory=subject_to_inventory
     )
     db.add(session)
     await db.flush()

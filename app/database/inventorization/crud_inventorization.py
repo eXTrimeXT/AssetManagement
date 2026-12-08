@@ -177,6 +177,7 @@ async def get_inventory_sessions_list(
             "end_date": session.end_date,
             "created_by": session.created_by,
             "created_by_full_name": creator_full_name,
+            "subject_to_inventory": session.subject_to_inventory,
         })
     total_pages = (total + page_size - 1) // page_size if total > 0 else 0
     return {

@@ -1038,13 +1038,19 @@ async def _create_single_inventory_session(
 
             while offset < total_sap_items:
                 sap_response = await fetch_sap_materials(
-                    offset=offset, page_size=limit, material_id=None, search_mode="ALL",
-                    base_material_name_like=None, inventory_number=None, serial_number=None,
+                    offset=offset, page_size=limit,
+                    material_id=None, search_mode="ALL",
+                    base_material_name_like=None,
+                    inventory_number=None,
+                    serial_number=None,
                     employee_id=None,
                     cost_center_code_from=sap_cost_center_code_from,
                     cost_center_code_from_search_mode="ALL",
-                    cost_center_shortname_from=None, cost_center_code=None, cost_center_shortname=None,
-                    material_class=sap_material_class_param,     # ← все классы через ';'
+                    cost_center_shortname_from=None,
+                    cost_center_code=None,
+                    cost_center_shortname=None,
+                    material_class=sap_material_class_param, # ← все классы через ';'
+                    is_write_off_date="NULLS",
                     subject_to_inventory=param_subject_to_inventory,
                 )
                 if not sap_response.get("success") or "response" not in sap_response:

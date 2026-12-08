@@ -625,19 +625,6 @@ async def get_inventory_items_by_session_id(
 #     await db.refresh(session)
 #     return session
 
-def calculate_total_sessions(
-        asset_type_ids: Optional[list],
-        department_codes: Optional[list],
-        material_classes: Optional[list],
-) -> int:
-    """
-    Вычисляет общее количество сессий.
-    Логика: одна сессия на каждый департамент (классы и типы объединяются в сессию).
-    Если департаменты не указаны — одна общая сессия.
-    """
-    depts = department_codes if department_codes else [None]
-    return len(depts)
-
 async def create_inventory_sessions(
         db: AsyncSession,
         asset_type_ids: Optional[List[int]] = None,
@@ -686,6 +673,251 @@ async def create_inventory_sessions(
 
     return created_sessions_data
 
+# async def _create_single_inventory_session(
+#         db: AsyncSession,
+#         asset_type_ids: Optional[List[int]],
+#         department_code: Optional[str],
+#         material_classes: Optional[List[str]],
+#         creator_employee_id: Optional[str],
+#         start_date: Optional[datetime],
+#         end_date: Optional[datetime],
+# ) -> Optional[InventorizationSession]:
+#     # === ЛОКАЛЬНЫЙ ИМПОРТ для разрыва циклической зависимости ===
+#     from app.scheduler.jobs.check_start_and_finish_inventorization import (
+#         start_inventory_session_job,
+#         complete_inventory_session_job
+#     )
+#
+#     # === 1. ФОРМИРОВАНИЕ ИМЕНИ СЕССИИ ===
+#     name_parts = []
+#     if department_code:
+#         sap_department_result = await db.execute(
+#             select(SapDepartment).where(SapDepartment.department_code == department_code)
+#         )
+#         sap_department = sap_department_result.scalar_one_or_none()
+#         if sap_department:
+#             name_parts.append(f"Департамент: {sap_department.department_name}")
+#         name_parts.append(f"Код департамента: {department_code}")
+#         if sap_department and sap_department.department_shortname:
+#             name_parts.append(f"Аббревиатура департамента: {sap_department.department_shortname}")
+#
+#     if material_classes:
+#         for mc in material_classes:
+#             sap_material_class_result = await db.execute(
+#                 select(SapMaterialClass).where(SapMaterialClass.material_class == mc)
+#             )
+#             sap_material_class = sap_material_class_result.scalar_one_or_none()
+#             if sap_material_class:
+#                 name_parts.append(f"Класс: {sap_material_class.material_class_name}")
+#             name_parts.append(f"Код класса: {mc}")
+#
+#     asset_type_en_name = "combined_or_none"
+#     if asset_type_ids:
+#         for at_id in asset_type_ids:
+#             asset_type_result = await db.execute(
+#                 select(AssetType).where(AssetType.asset_type_id == at_id)
+#             )
+#             asset_type = asset_type_result.scalar_one_or_none()
+#             if asset_type:
+#                 name_parts.append(f"Тип: {asset_type.name}")
+#                 asset_type_en_name = asset_type.en_name
+#             else:
+#                 name_parts.append(f"Тип ID: {at_id}")
+#                 asset_type_en_name = "unknown_type"
+#
+#     session_asset_type_name = " | ".join(name_parts) if name_parts else "Общая инвентаризация"
+#     initial_status = determine_inventory_status(start_date, end_date)
+#
+#     # === 2. СБОР ЛОКАЛЬНЫХ АКТИВОВ ===
+#     query = select(Asset)
+#     conditions = []
+#     if asset_type_ids:
+#         conditions.append(Asset.asset_type_id.in_(asset_type_ids))
+#     if department_code:
+#         codes_list = [code.strip().upper() for code in department_code.split(',') if code.strip()]
+#         if codes_list:
+#             conditions.append(Asset.cost_center_code_from.in_(codes_list))
+#     if material_classes:
+#         conditions.append(Asset.material_class.in_(material_classes))
+#
+#     if conditions:
+#         query = query.where(*conditions)
+#     else:
+#         query = query.where(False)
+#
+#     result = await db.execute(query)
+#     assets = result.scalars().all()
+#
+#     # === 3. СБОР SAP-АКТИВОВ ===
+#     sap_items_to_add = []
+#     # Если есть asset_type_ids и они не содержат 0 (Без типа) — SAP не запрашиваем
+#     has_without_type = not asset_type_ids or 0 in asset_type_ids
+#     should_fetch_sap = has_without_type and (department_code or material_classes)
+#
+#     if should_fetch_sap:
+#         try:
+#             sap_cost_center_code_from = department_code.replace(',', ';') if department_code else None
+#             all_sap_items = []
+#             offset = 0
+#             limit = 1000
+#             total_sap_items = float('inf')
+#
+#             # Если классов несколько — делаем запрос без фильтра по классу и фильтруем локально
+#             # sap_material_class = material_classes[0] if material_classes and len(material_classes) == 1 else None
+#             sap_material_class = "; ".join(material_classes) if material_classes else None
+#
+#             while offset < total_sap_items:
+#                 sap_response = await fetch_sap_materials(
+#                     offset=offset, page_size=limit, material_id=None, search_mode="ALL",
+#                     base_material_name_like=None, inventory_number=None, serial_number=None, employee_id=None,
+#                     cost_center_code_from=sap_cost_center_code_from, cost_center_code_from_search_mode="ALL",
+#                     cost_center_shortname_from=None, cost_center_code=None, cost_center_shortname=None,
+#                     material_class=sap_material_class, subject_to_inventory="NOT_NULLS"
+#                 )
+#                 if not sap_response.get("success") or "response" not in sap_response:
+#                     break
+#                 response_data = sap_response["response"]
+#                 current_batch = response_data.get("data", [])
+#                 total_sap_items = response_data.get("total", 0)
+#                 all_sap_items.extend(current_batch)
+#                 offset += limit
+#                 if len(current_batch) < limit:
+#                     break
+#
+#             if all_sap_items:
+#                 local_inv_ids = {asset.inventory_id.strip().lower() for asset in assets if asset.inventory_id}
+#                 local_mat_ids = {asset.material_id.strip().lower() for asset in assets if asset.material_id}
+#                 seen_sap_keys = set()
+#
+#                 for sap_item in all_sap_items:
+#                     # Если классов несколько — фильтруем локально по material_class из SAP
+#                     if material_classes and len(material_classes) > 1:
+#                         sap_mc = str(sap_item.get("material_class", "")).strip()
+#                         if sap_mc and sap_mc not in material_classes:
+#                             continue
+#
+#                     inv_num = str(sap_item.get("inventory_number", "")).strip().lower()
+#                     mat_id = str(sap_item.get("material_id", "")).strip().lower()
+#
+#                     if inv_num and inv_num in local_inv_ids:
+#                         continue
+#                     if mat_id and mat_id in local_mat_ids:
+#                         continue
+#
+#                     sap_key = (mat_id, inv_num)
+#                     if sap_key in seen_sap_keys:
+#                         continue
+#                     seen_sap_keys.add(sap_key)
+#
+#                     raw_serial = sap_item.get("long_serial_number") or sap_item.get("serial_number")
+#                     clean_serial = raw_serial.strip() if isinstance(raw_serial, str) else raw_serial
+#                     final_serial = clean_serial if clean_serial else None
+#
+#                     sap_items_to_add.append(
+#                         InventorizationItem(
+#                             session_id=0,
+#                             asset_id=None,
+#                             material_id=sap_item.get("material_id"),
+#                             asset_name=sap_item.get("base_material_name"),
+#                             is_checked=False,
+#                             serial_number=final_serial,
+#                             inventory_id=sap_item.get("inventory_number"),
+#                             quantity=int(sap_item.get("quantity", 1)) if sap_item.get("quantity") else 1,
+#                             quantity_fact=None,
+#                         )
+#                     )
+#         except Exception as e:
+#             logger.error(f"[SAP INVENTORY] Ошибка при запросе SAP-активов: {e}", exc_info=True)
+#
+#     # === 4. ИТОГОВЫЙ СПИСОК ЭЛЕМЕНТОВ ===
+#     items = [
+#         InventorizationItem(
+#             session_id=0,
+#             asset_id=asset.asset_id,
+#             material_id=asset.material_id,
+#             asset_name=asset.name,
+#             is_checked=False,
+#             serial_number=asset.serial_number,
+#             inventory_id=asset.inventory_id,
+#             quantity=asset.quantity,
+#             quantity_fact=None,
+#         )
+#         for asset in assets
+#     ]
+#     items.extend(sap_items_to_add)
+#
+#     if not items:
+#         logger.debug(
+#             f"[INVENTORY] Пропуск создания сессии (dept={department_code}, classes={material_classes}, types={asset_type_ids}): нет активов."
+#         )
+#         return None
+#
+#     # === 5. СОЗДАНИЕ СЕССИИ ===
+#     # asset_type_id в модели — одно значение. Если типов несколько — сохраняем None (или первый)
+#     session_asset_type_id = asset_type_ids[0] if asset_type_ids and len(asset_type_ids) == 1 else None
+#
+#     session = InventorizationSession(
+#         asset_type_id=session_asset_type_id,
+#         department_codes=department_code,
+#         asset_type_name="session_asset_type_name",
+#         asset_type_en_name="asset_type_en_name",
+#         status=initial_status,
+#         created_by=creator_employee_id,
+#         start_date=start_date,
+#         end_date=end_date
+#     )
+#     db.add(session)
+#     await db.flush()
+#
+#     for item in items:
+#         item.session_id = session.session_id
+#     db.add_all(items)
+#     await db.flush()
+#
+#     # === 6. УВЕДОМЛЕНИЯ И ПЛАНИРОВЩИК ===
+#     asset_ids = [item.asset_id for item in items if item.asset_id is not None]
+#     if asset_ids and initial_status == InventorizationStatus.IN_PROGRESS:
+#         employees_result = await db.execute(
+#             select(distinct(AssetAssignment.employee_id)).where(
+#                 AssetAssignment.asset_id.in_(asset_ids),
+#                 AssetAssignment.end_date.is_(None)
+#             )
+#         )
+#         responsible_employees = [row[0] for row in employees_result.all()]
+#         for emp_id in responsible_employees:
+#             await notify_inventory_started(
+#                 db=db,
+#                 employee_id=emp_id,
+#                 session_id=session.session_id,
+#                 initiator_id=creator_employee_id,
+#             )
+#
+#     now = datetime.now()
+#     if start_date and start_date > now and initial_status == InventorizationStatus.PENDING:
+#         job_id_start = f"inventory_start_{session.session_id}"
+#         async_scheduler.add_job(
+#             start_inventory_session_job,
+#             trigger=DateTrigger(run_date=start_date),
+#             args=[session.session_id],
+#             id=job_id_start,
+#             replace_existing=True,
+#             name=f"Start inventory session {session.session_id}"
+#         )
+#     if end_date and end_date > now:
+#         job_id_end = f"inventory_end_{session.session_id}"
+#         async_scheduler.add_job(
+#             complete_inventory_session_job,
+#             trigger=DateTrigger(run_date=end_date),
+#             args=[session.session_id],
+#             id=job_id_end,
+#             replace_existing=True,
+#             name=f"Complete inventory session {session.session_id}"
+#         )
+#
+#     await db.commit()
+#     await db.refresh(session)
+#     return session
+
 async def _create_single_inventory_session(
         db: AsyncSession,
         asset_type_ids: Optional[List[int]],
@@ -695,59 +927,78 @@ async def _create_single_inventory_session(
         start_date: Optional[datetime],
         end_date: Optional[datetime],
 ) -> Optional[InventorizationSession]:
-    # === ЛОКАЛЬНЫЙ ИМПОРТ для разрыва циклической зависимости ===
     from app.scheduler.jobs.check_start_and_finish_inventorization import (
         start_inventory_session_job,
         complete_inventory_session_job
     )
 
-    # === 1. ФОРМИРОВАНИЕ ИМЕНИ СЕССИИ ===
-    name_parts = []
+    # === 1. СБОР ОТДЕЛЬНЫХ КОЛОНОК ===
+    department_name_value: Optional[str] = None
+    department_shortname_value: Optional[str] = None
+    material_class_name_value: Optional[str] = None
+    material_class_code_value: Optional[str] = None
+    asset_type_display_name_value: Optional[str] = None
+    asset_type_en_name = "combined_or_none"
+
     if department_code:
         sap_department_result = await db.execute(
             select(SapDepartment).where(SapDepartment.department_code == department_code)
         )
         sap_department = sap_department_result.scalar_one_or_none()
         if sap_department:
-            name_parts.append(f"Департамент: {sap_department.department_name}")
-        name_parts.append(f"Код департамента: {department_code}")
-        if sap_department and sap_department.department_shortname:
-            name_parts.append(f"Аббревиатура департамента: {sap_department.department_shortname}")
+            department_name_value = sap_department.department_name
+            department_shortname_value = sap_department.department_shortname
 
+    # material_class_code/name — только если ОДИН класс
     if material_classes:
-        for mc in material_classes:
-            sap_material_class_result = await db.execute(
-                select(SapMaterialClass).where(SapMaterialClass.material_class == mc)
+        if len(material_classes) == 1:
+            material_class_code_value = material_classes[0]
+            mc_result = await db.execute(
+                select(SapMaterialClass).where(
+                    SapMaterialClass.material_class == material_classes[0]
+                )
             )
-            sap_material_class = sap_material_class_result.scalar_one_or_none()
-            if sap_material_class:
-                name_parts.append(f"Класс: {sap_material_class.material_class_name}")
-            name_parts.append(f"Код класса: {mc}")
+            mc = mc_result.scalar_one_or_none()
+            if mc:
+                material_class_name_value = mc.material_class_name
+        else:
+            # Несколько классов — код через запятую (обрезаем до 500)
+            material_class_code_value = ",".join(material_classes)[:500]
+            material_class_name_value = None
 
-    asset_type_en_name = "combined_or_none"
     if asset_type_ids:
-        for at_id in asset_type_ids:
-            asset_type_result = await db.execute(
-                select(AssetType).where(AssetType.asset_type_id == at_id)
+        if len(asset_type_ids) == 1:
+            at_result = await db.execute(
+                select(AssetType).where(AssetType.asset_type_id == asset_type_ids[0])
             )
-            asset_type = asset_type_result.scalar_one_or_none()
-            if asset_type:
-                name_parts.append(f"Тип: {asset_type.name}")
-                asset_type_en_name = asset_type.en_name
-            else:
-                name_parts.append(f"Тип ID: {at_id}")
-                asset_type_en_name = "unknown_type"
+            at = at_result.scalar_one_or_none()
+            if at:
+                asset_type_display_name_value = at.name
+                asset_type_en_name = at.en_name or "unknown_type"
+        else:
+            asset_type_display_name_value = f"Типов: {len(asset_type_ids)}"
+            asset_type_en_name = "combined"
 
-    session_asset_type_name = " | ".join(name_parts) if name_parts else "Общая инвентаризация"
+    # === 2. КРАТКОЕ ИМЯ (<=500) ===
+    short_parts = []
+    if department_code:
+        short_parts.append(f"Департамент: {department_shortname_value or department_code}")
+    if material_classes:
+        short_parts.append(f"Классов: {len(material_classes)}")
+    if asset_type_ids:
+        short_parts.append(f"Типов: {len(asset_type_ids)}")
+    session_asset_type_name = " | ".join(short_parts) if short_parts else "Общая инвентаризация"
+    # Например: "Департамент: M&U | Классов: 23"  →  ~30 символов  ✅
+
     initial_status = determine_inventory_status(start_date, end_date)
 
-    # === 2. СБОР ЛОКАЛЬНЫХ АКТИВОВ ===
+    # === 3. ЛОКАЛЬНЫЕ АКТИВЫ ===
     query = select(Asset)
     conditions = []
     if asset_type_ids:
         conditions.append(Asset.asset_type_id.in_(asset_type_ids))
     if department_code:
-        codes_list = [code.strip().upper() for code in department_code.split(',') if code.strip()]
+        codes_list = [c.strip().upper() for c in department_code.split(',') if c.strip()]
         if codes_list:
             conditions.append(Asset.cost_center_code_from.in_(codes_list))
     if material_classes:
@@ -761,51 +1012,53 @@ async def _create_single_inventory_session(
     result = await db.execute(query)
     assets = result.scalars().all()
 
-    # === 3. СБОР SAP-АКТИВОВ ===
-    sap_items_to_add = []
-    # Если есть asset_type_ids и они не содержат 0 (Без типа) — SAP не запрашиваем
-    has_without_type = not asset_type_ids or 0 in asset_type_ids
+    # === 4. SAP-АКТИВЫ — ОДИН запрос с фильтром по ВСЕМ классам через ';' ===
+    sap_items_to_add: List[InventorizationItem] = []
+    has_without_type = not asset_type_ids or WITHOUT_TYPE_ASSET_ID in asset_type_ids
     should_fetch_sap = has_without_type and (department_code or material_classes)
 
     if should_fetch_sap:
         try:
             sap_cost_center_code_from = department_code.replace(',', ';') if department_code else None
-            all_sap_items = []
+            # ВАЖНО: все классы через ';' — SAP вернёт только их
+            sap_material_class_param = "; ".join(material_classes) if material_classes else None
+
+            all_sap_items: List[dict] = []
             offset = 0
             limit = 1000
             total_sap_items = float('inf')
 
-            # Если классов несколько — делаем запрос без фильтра по классу и фильтруем локально
-            sap_material_class = material_classes[0] if material_classes and len(material_classes) == 1 else None
-
             while offset < total_sap_items:
                 sap_response = await fetch_sap_materials(
                     offset=offset, page_size=limit, material_id=None, search_mode="ALL",
-                    base_material_name_like=None, inventory_number=None, serial_number=None, employee_id=None,
-                    cost_center_code_from=sap_cost_center_code_from, cost_center_code_from_search_mode="ALL",
+                    base_material_name_like=None, inventory_number=None, serial_number=None,
+                    employee_id=None,
+                    cost_center_code_from=sap_cost_center_code_from,
+                    cost_center_code_from_search_mode="ALL",
                     cost_center_shortname_from=None, cost_center_code=None, cost_center_shortname=None,
-                    material_class=sap_material_class, subject_to_inventory="NOT_NULLS"
+                    material_class=sap_material_class_param,     # ← все классы через ';'
+                    subject_to_inventory="NOT_NULLS",
                 )
                 if not sap_response.get("success") or "response" not in sap_response:
                     break
-                response_data = sap_response["response"]
-                current_batch = response_data.get("data", [])
-                total_sap_items = response_data.get("total", 0)
-                all_sap_items.extend(current_batch)
+                rd = sap_response["response"]
+                batch = rd.get("data", [])
+                total_sap_items = rd.get("total", 0)
+                all_sap_items.extend(batch)
                 offset += limit
-                if len(current_batch) < limit:
+                if len(batch) < limit:
                     break
 
             if all_sap_items:
-                local_inv_ids = {asset.inventory_id.strip().lower() for asset in assets if asset.inventory_id}
-                local_mat_ids = {asset.material_id.strip().lower() for asset in assets if asset.material_id}
+                local_inv_ids = {a.inventory_id.strip().lower() for a in assets if a.inventory_id}
+                local_mat_ids = {a.material_id.strip().lower() for a in assets if a.material_id}
                 seen_sap_keys = set()
 
                 for sap_item in all_sap_items:
-                    # Если классов несколько — фильтруем локально по material_class из SAP
-                    if material_classes and len(material_classes) > 1:
-                        sap_mc = str(sap_item.get("material_class", "")).strip()
-                        if sap_mc and sap_mc not in material_classes:
+                    # СТРОГИЙ фильтр по классам (пустой/None/чужой — отбрасываем)
+                    if material_classes:
+                        sap_mc = str(sap_item.get("material_class") or "").strip()
+                        if sap_mc not in material_classes:
                             continue
 
                     inv_num = str(sap_item.get("inventory_number", "")).strip().lower()
@@ -841,42 +1094,47 @@ async def _create_single_inventory_session(
         except Exception as e:
             logger.error(f"[SAP INVENTORY] Ошибка при запросе SAP-активов: {e}", exc_info=True)
 
-    # === 4. ИТОГОВЫЙ СПИСОК ЭЛЕМЕНТОВ ===
+    # === 5. ИТОГОВЫЙ СПИСОК ===
     items = [
         InventorizationItem(
             session_id=0,
-            asset_id=asset.asset_id,
-            material_id=asset.material_id,
-            asset_name=asset.name,
+            asset_id=a.asset_id,
+            material_id=a.material_id,
+            asset_name=a.name,
             is_checked=False,
-            serial_number=asset.serial_number,
-            inventory_id=asset.inventory_id,
-            quantity=asset.quantity,
+            serial_number=a.serial_number,
+            inventory_id=a.inventory_id,
+            quantity=a.quantity,
             quantity_fact=None,
         )
-        for asset in assets
+        for a in assets
     ]
     items.extend(sap_items_to_add)
 
     if not items:
         logger.debug(
-            f"[INVENTORY] Пропуск создания сессии (dept={department_code}, classes={material_classes}, types={asset_type_ids}): нет активов."
+            f"[INVENTORY] Пропуск (dept={department_code}, classes={material_classes}, types={asset_type_ids}): нет активов."
         )
         return None
 
-    # === 5. СОЗДАНИЕ СЕССИИ ===
-    # asset_type_id в модели — одно значение. Если типов несколько — сохраняем None (или первый)
+    # === 6. СОЗДАНИЕ СЕССИИ ===
+    # asset_type_id — одно значение. Если типов несколько → None
     session_asset_type_id = asset_type_ids[0] if asset_type_ids and len(asset_type_ids) == 1 else None
 
     session = InventorizationSession(
         asset_type_id=session_asset_type_id,
         department_codes=department_code,
-        # asset_type_name=session_asset_type_name,
-        # asset_type_en_name=asset_type_en_name,
+        department_name=department_name_value,
+        department_shortname=department_shortname_value,
+        material_class_name=material_class_name_value,
+        material_class_code=material_class_code_value,
+        asset_type_display_name=asset_type_display_name_value,
+        asset_type_name=session_asset_type_name,     # БЕЗ кавычек, короткая строка
+        asset_type_en_name=asset_type_en_name,       # БЕЗ кавычек
         status=initial_status,
         created_by=creator_employee_id,
         start_date=start_date,
-        end_date=end_date
+        end_date=end_date,
     )
     db.add(session)
     await db.flush()
@@ -886,17 +1144,16 @@ async def _create_single_inventory_session(
     db.add_all(items)
     await db.flush()
 
-    # === 6. УВЕДОМЛЕНИЯ И ПЛАНИРОВЩИК ===
-    asset_ids = [item.asset_id for item in items if item.asset_id is not None]
+    # === 7. УВЕДОМЛЕНИЯ И ПЛАНИРОВЩИК ===
+    asset_ids = [i.asset_id for i in items if i.asset_id is not None]
     if asset_ids and initial_status == InventorizationStatus.IN_PROGRESS:
         employees_result = await db.execute(
             select(distinct(AssetAssignment.employee_id)).where(
                 AssetAssignment.asset_id.in_(asset_ids),
-                AssetAssignment.end_date.is_(None)
+                AssetAssignment.end_date.is_(None),
             )
         )
-        responsible_employees = [row[0] for row in employees_result.all()]
-        for emp_id in responsible_employees:
+        for (emp_id,) in employees_result.all():
             await notify_inventory_started(
                 db=db,
                 employee_id=emp_id,
@@ -906,24 +1163,18 @@ async def _create_single_inventory_session(
 
     now = datetime.now()
     if start_date and start_date > now and initial_status == InventorizationStatus.PENDING:
-        job_id_start = f"inventory_start_{session.session_id}"
         async_scheduler.add_job(
-            start_inventory_session_job,
-            trigger=DateTrigger(run_date=start_date),
+            start_inventory_session_job, trigger=DateTrigger(run_date=start_date),
             args=[session.session_id],
-            id=job_id_start,
-            replace_existing=True,
-            name=f"Start inventory session {session.session_id}"
+            id=f"inventory_start_{session.session_id}", replace_existing=True,
+            name=f"Start inventory session {session.session_id}",
         )
     if end_date and end_date > now:
-        job_id_end = f"inventory_end_{session.session_id}"
         async_scheduler.add_job(
-            complete_inventory_session_job,
-            trigger=DateTrigger(run_date=end_date),
+            complete_inventory_session_job, trigger=DateTrigger(run_date=end_date),
             args=[session.session_id],
-            id=job_id_end,
-            replace_existing=True,
-            name=f"Complete inventory session {session.session_id}"
+            id=f"inventory_end_{session.session_id}", replace_existing=True,
+            name=f"Complete inventory session {session.session_id}",
         )
 
     await db.commit()

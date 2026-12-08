@@ -11,6 +11,7 @@ class InventorizationSessionCreate(BaseModel):
     material_classes: Optional[List[str]] = None
     start_date: Optional[datetime] = None
     end_date: Optional[datetime] = None
+    subject_to_inventory: Optional[bool] = False
 
 class InventorizationItemResponse(BaseModel):
     inventorization_id: int

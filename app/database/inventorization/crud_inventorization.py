@@ -25,7 +25,7 @@ from app.models.sap.SapMaterialClass import SapMaterialClass
 from app.database.crud_notifications import notify_inventory_started, notify_inventory_completed
 from app.database.connection import async_session
 from app.database.inventorization.crud_inventory_creation_task import increment_task_progress
-from app.services.assets.asset_list_service import fetch_sap_materials, WITHOUT_TYPE_ASSET_ID
+from app.services.assets.asset_list_service import fetch_sap_materials, WITHOUT_TYPE_ASSET_ID, SearchMode
 
 logger = logging.getLogger(__name__)
 
@@ -634,6 +634,7 @@ async def create_inventory_sessions(
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         task_id: Optional[str] = None,
+        subject_to_inventory: Optional[bool] = False
 ) -> List[InventorizationSession]:
     if not asset_type_ids and not department_codes and not material_classes:
         raise ValueError("Необходимо указать хотя бы один из параметров!")
@@ -664,6 +665,7 @@ async def create_inventory_sessions(
             creator_employee_id=creator_employee_id,
             start_date=start_date,
             end_date=end_date,
+            subject_to_inventory=subject_to_inventory
         )
         if session_data is not None:
             created_sessions_data.append(session_data)
@@ -926,6 +928,7 @@ async def _create_single_inventory_session(
         creator_employee_id: Optional[str],
         start_date: Optional[datetime],
         end_date: Optional[datetime],
+        subject_to_inventory: Optional[bool] = False
 ) -> Optional[InventorizationSession]:
     from app.scheduler.jobs.check_start_and_finish_inventorization import (
         start_inventory_session_job,
@@ -988,7 +991,7 @@ async def _create_single_inventory_session(
     if asset_type_ids:
         short_parts.append(f"Типов: {len(asset_type_ids)}")
     session_asset_type_name = " | ".join(short_parts) if short_parts else "Общая инвентаризация"
-    # Например: "Департамент: M&U | Классов: 23"  →  ~30 символов  ✅
+    # Например: "Департамент: M&U | Классов: 23"  →  ~30 символов
 
     initial_status = determine_inventory_status(start_date, end_date)
 
@@ -1017,6 +1020,10 @@ async def _create_single_inventory_session(
     has_without_type = not asset_type_ids or WITHOUT_TYPE_ASSET_ID in asset_type_ids
     should_fetch_sap = has_without_type and (department_code or material_classes)
 
+    param_subject_to_inventory: SearchMode = "ALL"
+    if subject_to_inventory:
+        param_subject_to_inventory = "NOT_NULLS"
+
     if should_fetch_sap:
         try:
             sap_cost_center_code_from = department_code.replace(',', ';') if department_code else None
@@ -1037,7 +1044,7 @@ async def _create_single_inventory_session(
                     cost_center_code_from_search_mode="ALL",
                     cost_center_shortname_from=None, cost_center_code=None, cost_center_shortname=None,
                     material_class=sap_material_class_param,     # ← все классы через ';'
-                    subject_to_inventory="NOT_NULLS",
+                    subject_to_inventory=param_subject_to_inventory,
                 )
                 if not sap_response.get("success") or "response" not in sap_response:
                     break

@@ -180,6 +180,7 @@ async def create_inventory_sessions_job(
         creator_employee_id: str = None,
         start_date: datetime = None,
         end_date: datetime = None,
+        subject_to_inventory: bool = False
 ):
     """
     Фоновая задача для создания сессий инвентаризации.
@@ -209,6 +210,7 @@ async def create_inventory_sessions_job(
                 start_date=start_date,
                 end_date=end_date,
                 task_id=task_id,
+                subject_to_inventory=subject_to_inventory
             )
             # Собираем ID созданных сессий
             created_session_ids = [s.session_id for s in result if s and s.session_id]

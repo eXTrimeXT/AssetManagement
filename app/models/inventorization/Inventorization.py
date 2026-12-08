@@ -28,18 +28,18 @@ class InventorizationSession(Base):
 
     session_id = Column(Integer, primary_key=True, index=True)
     asset_type_id = Column(Integer, ForeignKey("asset_types.asset_type_id"), nullable=True)
-    department_codes = Column(String(500), nullable=True)
+    department_codes = Column(String(), nullable=True)
 
     # === НОВЫЕ ОТДЕЛЬНЫЕ СТОЛБЦЫ ===
-    department_name = Column(String(500), nullable=True)         # Название департамента
-    department_shortname = Column(String(100), nullable=True)    # Аббревиатура департамента
-    material_class_name = Column(String(500), nullable=True)     # Название класса материалов
-    material_class_code = Column(String(100), nullable=True)     # Код класса материалов
-    asset_type_display_name = Column(String(500), nullable=True) # Отображаемое имя типа актива
+    department_name = Column(String(), nullable=True)         # Название департамента
+    department_shortname = Column(String(), nullable=True)    # Аббревиатура департамента
+    material_class_name = Column(String(), nullable=True)     # Название класса материалов
+    material_class_code = Column(String(), nullable=True)     # Код класса материалов
+    asset_type_display_name = Column(String(), nullable=True) # Отображаемое имя типа актива
 
     # Старое поле (оставляем для обратной совместимости)
-    asset_type_name = Column(String(500), nullable=True)
-    asset_type_en_name = Column(String(500), nullable=True)
+    asset_type_name = Column(String(), nullable=True)
+    asset_type_en_name = Column(String(), nullable=True)
 
     status = Column(String(50), default=InventorizationStatus.PENDING)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

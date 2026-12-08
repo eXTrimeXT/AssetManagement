@@ -288,6 +288,7 @@ async def start_session(
             "material_classes": data.obj.material_classes,
             "start_date": data.obj.start_date.isoformat() if data.obj.start_date else None,
             "end_date": data.obj.end_date.isoformat() if data.obj.end_date else None,
+            "subject_to_inventory": data.obj.subject_to_inventory
         },
     )
 
@@ -305,6 +306,7 @@ async def start_session(
             "creator_employee_id": current_user.employee_id,
             "start_date": data.obj.start_date,
             "end_date": data.obj.end_date,
+            "subject_to_inventory": data.obj.subject_to_inventory
         },
         id=job_id,
         name=f"Create inventory sessions by {current_user.employee_id}",

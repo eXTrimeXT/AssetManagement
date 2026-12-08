@@ -871,8 +871,8 @@ async def _create_single_inventory_session(
     session = InventorizationSession(
         asset_type_id=session_asset_type_id,
         department_codes=department_code,
-        asset_type_name=session_asset_type_name,
-        asset_type_en_name=asset_type_en_name,
+        # asset_type_name=session_asset_type_name,
+        # asset_type_en_name=asset_type_en_name,
         status=initial_status,
         created_by=creator_employee_id,
         start_date=start_date,

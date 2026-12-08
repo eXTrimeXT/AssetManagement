@@ -567,7 +567,8 @@ async def fetch_sap_materials(
         cost_center_shortname: Optional[str] = None,
         is_long_serial_number: bool = True,
         material_class: Optional[str] = None,
-        is_write_off_date: SearchMode = "ALL"
+        is_write_off_date: SearchMode = "ALL",
+        Galochca_invenorisatsii: SearchMode = "ALL" # ALL, NOT_NULLS - с галочкой инвентаризации, NULLS - без галочки инвентаризации
 ) -> Dict[str, Any]:
     """Один запрос к SAP API с fallback по серийному номеру."""
     headers = {"X-API-Token": X_API_TOKEN}
@@ -605,6 +606,8 @@ async def fetch_sap_materials(
         params["material_class"] = material_class
     if is_write_off_date:
         params["write_off_date_search_mode"] = is_write_off_date
+    if Galochca_invenorisatsii:
+        params["Galochca_invenorisatsii"] = Galochca_invenorisatsii
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:

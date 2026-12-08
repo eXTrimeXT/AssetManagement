@@ -451,7 +451,7 @@ async def _create_single_inventory_session(
                     base_material_name_like=None, inventory_number=None, serial_number=None, employee_id=None,
                     cost_center_code_from=sap_cost_center_code_from, cost_center_code_from_search_mode="ALL",
                     cost_center_shortname_from=None, cost_center_code=None, cost_center_shortname=None,
-                    material_class=material_class
+                    material_class=material_class, is_write_off_date="NULLS"
                 )
                 if not sap_response.get("success") or "response" not in sap_response:
                     break

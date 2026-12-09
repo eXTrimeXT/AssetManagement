@@ -192,8 +192,8 @@ ASSET_PERMISSIONS = [
 # PAYLOAD
 # ==============================================================================
 def build_payload(
-        login: str = "gw07015370",
-        # login: str = "gw07012657",
+        # login: str = "gw07015370",
+        login: str = "gw07012657",
         department: str = "RDC",
         last_ip: str = "10.168.154.42",
         role: str = "ADMIN",  # VIEWER | ADMIN | INVENTORY_COMMISSION | ASSET_RESPONSIBLE | ASSETS_MANAGER

@@ -16,6 +16,7 @@ from app.services.auth.auth_service import (
 from app.database.assets import get_asset_type_by_id
 from app.database.zup.crud_zup_departments import get_hierarchy_departments
 from app.models.sap.SapDepartment import SapDepartment
+from app.models.zup.department import ZupDepartment
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +44,9 @@ class Capability:
 
 class DepartmentScope:
     ALL = "all"
-    OWN_HIERARCHY = "own_hierarchy"  # деп + отдел + группа
     OWN_DEPARTMENT = "own_department"  # только деп
+    OWN_HIERARCHY = "own_hierarchy"  # деп + отдел + группа
+    OWN_DEPARTMENT_FULL = "own_department_full"  # свой деп + ВСЕ отделы + ВСЕ группы
 
 
 ALL_ROLES = {Role.VIEWER, Role.ADMIN, Role.INVENTORY_COMMISSION,
@@ -88,7 +90,8 @@ ROLE_CAPABILITIES: dict = {
 ROLE_DEPARTMENT_SCOPE: dict = {
     Role.VIEWER: DepartmentScope.OWN_HIERARCHY,
     Role.ASSET_RESPONSIBLE: DepartmentScope.OWN_HIERARCHY,
-    Role.ASSETS_MANAGER: DepartmentScope.OWN_DEPARTMENT,
+    # Role.ASSETS_MANAGER: DepartmentScope.OWN_HIERARCHY,
+    Role.ASSETS_MANAGER: DepartmentScope.OWN_DEPARTMENT_FULL,
     Role.ADMIN: DepartmentScope.ALL,
     Role.INVENTORY_COMMISSION: DepartmentScope.ALL,
 }
@@ -122,6 +125,46 @@ def _get_user_capabilities(token: str) -> Set[str]:
             caps.add(cap)
     return caps
 
+
+async def _collect_department_with_descendants(
+        db: AsyncSession,
+        department_guid: str,
+) -> Set[str]:
+    """
+    Собирает short_name самого департамента и ВСЕХ его дочерних узлов
+    (отделы, группы и deeper) рекурсивно вниз по дереву ZupDepartment.
+
+    Используется для scope OWN_DEPARTMENT_FULL (ASSETS_MANAGER).
+    """
+    short_names: Set[str] = set()
+    visited: Set[str] = set()
+    current_level: List[str] = [department_guid]
+
+    while current_level:
+        # Защита от циклов и пустых guid
+        current_level = [g for g in current_level if g and g not in visited]
+        if not current_level:
+            break
+        visited.update(current_level)
+
+        # Забираем узлы текущего уровня
+        result = await db.execute(
+            select(ZupDepartment).where(ZupDepartment.guid.in_(current_level))
+        )
+        nodes = result.scalars().all()
+        for node in nodes:
+            if node.short_name:
+                short_names.add(str(node.short_name).strip().upper())
+
+        # Следующий уровень — все дети текущих узлов
+        children_result = await db.execute(
+            select(ZupDepartment.guid).where(
+                ZupDepartment.parent_guid.in_(current_level)
+            )
+        )
+        current_level = [row[0] for row in children_result.all()]
+
+    return short_names
 
 async def has_capability(request: Request, capability: str) -> bool:
     """Есть ли у пользователя требуемая capability."""
@@ -344,17 +387,28 @@ async def get_permitted_department_identifiers_by_request(
         return set()
 
     # 4. Собираем short_name в зависимости от scope
-    if scope == DepartmentScope.OWN_DEPARTMENT:
-        # ASSETS_MANAGER: Только сам департамент (без отдела и группы)
-        levels = [hierarchy.department]
-    else:
-        # OWN_HIERARCHY (VIEWER, ASSET_RESPONSIBLE): департамент + отдел + группа
-        levels = [hierarchy.department, hierarchy.division, hierarchy.group]
+    if scope == DepartmentScope.OWN_DEPARTMENT_FULL:
+        # ASSETS_MANAGER: свой департамент + ВСЕ отделы + ВСЕ группы под ним
+        if not hierarchy.department or not getattr(hierarchy.department, "guid", None):
+            logger.warning("OWN_DEPARTMENT_FULL: департамент в иерархии не определён")
+            return set()
 
-    short_names: Set[str] = set()
-    for level in levels:
-        if level and getattr(level, "short_name", None):
-            short_names.add(str(level.short_name).strip().upper())
+        short_names = await _collect_department_with_descendants(
+            db=db,
+            department_guid=hierarchy.department.guid,
+        )
+    else:
+        if scope == DepartmentScope.OWN_DEPARTMENT:
+            # Только сам департамент (без отдела и группы)
+            levels = [hierarchy.department]
+        else:
+            # OWN_HIERARCHY (VIEWER, ASSET_RESPONSIBLE): департамент + свой отдел + своя группа
+            levels = [hierarchy.department, hierarchy.division, hierarchy.group]
+
+        short_names = set()
+        for level in levels:
+            if level and getattr(level, "short_name", None):
+                short_names.add(str(level.short_name).strip().upper())
 
     if not short_names:
         return set()
@@ -390,33 +444,18 @@ async def resolve_cost_center_filter(
         current_user=None
 ) -> Optional[str]:
     """
-    Фильтрует запрошенные коды департаментов по правам пользователя.
+    Фильтрует запрошенные коды департаментов по правам пользователя (с учётом scope роли).
     """
-    token = await get_token_from_request(request)
-
-    # Админы видят всё
     scope = await get_department_scope(request)
+
+    # Админы и инвентаризационная комиссия видят всё
     if scope == DepartmentScope.ALL:
         return requested_codes
 
-    # Извлекаем department_guid из current_user (Employee.department_guid = GUID группы)
-    department_guid = None
-    if current_user and hasattr(current_user, "department_guid"):
-        department_guid = current_user.department_guid
-        logger.debug(f"department_guid из current_user: {department_guid}")
-
-    # Fallback на short_name из токена
-    fallback_short_name = None
-    try:
-        user_data = get_user_from_token(token)
-        fallback_short_name = user_data.department
-    except Exception:
-        pass
-
-    permitted = await get_permitted_department_identifiers(
+    permitted = await get_permitted_department_identifiers_by_request(
         db=db,
-        department_guid=department_guid,
-        fallback_short_name=fallback_short_name
+        request=request,
+        current_user=current_user,
     )
 
     if not permitted:
@@ -433,9 +472,8 @@ async def resolve_cost_center_filter(
         allowed = requested_set.intersection(permitted)
         if not allowed:
             return "__NO_ACCESS__"
-        return "; ".join(sorted(allowed))
-    return "; ".join(sorted(permitted))
-
+        return ";".join(sorted(allowed))
+    return ";".join(sorted(permitted))
 
 async def check_cost_center_permission(
         db: AsyncSession,

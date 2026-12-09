@@ -40,6 +40,7 @@ class Capability:
     EDIT_ASSETS = "ASSET_WRITE"
     VIEW_INVENTORY = "INVENTORY_VIEW"
     CREATE_INVENTORY = "INVENTORY_RUN"  # создание/проведение/завершение
+    DELETE_INVENTORY = "DELETE_INVENTORY"  # удаление
 
 
 class DepartmentScope:
@@ -83,6 +84,7 @@ ROLE_CAPABILITIES: dict = {
         Capability.EDIT_ASSETS,
         Capability.VIEW_INVENTORY,
         Capability.CREATE_INVENTORY,
+        Capability.DELETE_INVENTORY
     },
 }
 

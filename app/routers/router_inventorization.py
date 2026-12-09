@@ -648,7 +648,7 @@ async def get_session_discrepancies(
     return result
 
 
-# Удаление инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )
+# Удаление инвентаризации (ADMIN [+])
 @router_inventorization.delete(
     "/sessions/{session_id}",
     status_code=status.HTTP_200_OK,
@@ -666,7 +666,7 @@ async def delete_status(
         session_id: int,
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
-        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
+        _cap=Depends(require_capability(Capability.DELETE_INVENTORY))
 ):
     """Удалить все элементы из сессии и удалить саму сессию инвентаризации"""
     db_status = await delete_inventorization_session(db, session_id)

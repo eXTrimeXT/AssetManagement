@@ -69,8 +69,8 @@ async def get_available_departments_for_user(
         words = base_str.split()
         last_word = words[-1] if words else ""
 
-        if row.department == row.parent_department:
-            row.parent_department = ""
+        # if row.department == row.parent_department:
+        #     row.parent_department = None
 
         result_list.append({
             "department": row.department or "",

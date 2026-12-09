@@ -47,6 +47,7 @@ class InventorizationSession(Base):
     start_date = Column(DateTime(timezone=True), nullable=True)
     end_date = Column(DateTime(timezone=True), nullable=True)
     created_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True)
+    created_by_role = Column(String(), nullable=True)  # роль создателя сессии
 
     items = relationship("InventorizationItem", back_populates="session", cascade="all, delete-orphan")
     asset_type = relationship("AssetType", foreign_keys=[asset_type_id])

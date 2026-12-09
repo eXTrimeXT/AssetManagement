@@ -178,6 +178,7 @@ async def create_inventory_sessions_job(
         department_codes: list = None,
         material_classes: list = None,
         creator_employee_id: str = None,
+        creator_role: str = None,
         start_date: datetime = None,
         end_date: datetime = None,
         subject_to_inventory: bool = False
@@ -191,7 +192,7 @@ async def create_inventory_sessions_job(
 
     logger.info(
         f"[INVENTORY BACKGROUND] Запуск фонового создания сессий. "
-        f"task_id={task_id}, creator={creator_employee_id}"
+        f"task_id={task_id}, creator={creator_employee_id}, role={creator_role}"
     )
 
     try:
@@ -207,6 +208,7 @@ async def create_inventory_sessions_job(
                 department_codes=department_codes,
                 material_classes=material_classes,
                 creator_employee_id=creator_employee_id,
+                creator_role=creator_role,
                 start_date=start_date,
                 end_date=end_date,
                 task_id=task_id,
@@ -226,7 +228,7 @@ async def create_inventory_sessions_job(
             if result:
                 logger.info(
                     f"[INVENTORY BACKGROUND] Успешно создано {len(result)} сессий "
-                    f"пользователем {creator_employee_id}"
+                    f"пользователем {creator_employee_id} (роль: {creator_role})"
                 )
             else:
                 logger.warning(

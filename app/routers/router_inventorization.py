@@ -108,6 +108,10 @@ async def get_sessions(
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
+    # Получаем роль текущего пользователя
+    token = await get_token_from_request(request)
+    current_user_role = _get_user_role(token)
+
     # === ФИЛЬТРАЦИЯ ДЕПАРТАМЕНТОВ ПО ПРАВАМ ПОЛЬЗОВАТЕЛЯ ===
     # resolve_cost_center_filter учитывает scope роли:
     # - ADMIN / INVENTORY_COMMISSION -> все департаменты
@@ -116,7 +120,8 @@ async def get_sessions(
         db=db,
         request=request,
         requested_codes=department_codes,
-        action="read"
+        action="read",
+        current_user=current_user
     )
 
     if filtered_codes == "NO_ACCESS":
@@ -167,6 +172,7 @@ async def get_sessions(
         serial_number=serial_number,
         inventory_id=inventory_id,
         material_id=material_id,
+        current_user_role=current_user_role
     )
     return PaginatedResponse(**result)
 
@@ -256,7 +262,8 @@ async def start_session(
             db=db,
             request=request,
             requested_codes=requested_codes,
-            action="write"
+            action="write",
+            current_user=current_user
         )
         if filtered_codes == "NO_ACCESS":
             raise HTTPException(
@@ -265,6 +272,10 @@ async def start_session(
             )
         # Обновляем список департаментов на отфильтрованный
         data.obj.department_codes = [c.strip().upper() for c in filtered_codes.split(";") if c.strip()]
+
+    # Получаем роль текущего пользователя (создателя)
+    token = await get_token_from_request(request)
+    creator_role = _get_user_role(token)
 
     # Вычисляем общее количество сессий, которые будут созданы
     total_sessions = calculate_total_sessions(
@@ -288,7 +299,8 @@ async def start_session(
             "material_classes": data.obj.material_classes,
             "start_date": data.obj.start_date.isoformat() if data.obj.start_date else None,
             "end_date": data.obj.end_date.isoformat() if data.obj.end_date else None,
-            "subject_to_inventory": data.obj.subject_to_inventory
+            "subject_to_inventory": data.obj.subject_to_inventory,
+            "creator_role": creator_role,
         },
     )
 
@@ -306,7 +318,8 @@ async def start_session(
             "creator_employee_id": current_user.employee_id,
             "start_date": data.obj.start_date,
             "end_date": data.obj.end_date,
-            "subject_to_inventory": data.obj.subject_to_inventory
+            "subject_to_inventory": data.obj.subject_to_inventory,
+            "creator_role": creator_role,
         },
         id=job_id,
         name=f"Create inventory sessions by {current_user.employee_id}",
@@ -319,6 +332,7 @@ async def start_session(
         "task_id": task_id,
         "total_sessions_to_create": total_sessions,
         "creator_employee_id": current_user.employee_id,
+        "creator_role": creator_role,
     }
 
 

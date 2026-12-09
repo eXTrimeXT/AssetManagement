@@ -44,9 +44,9 @@ class Capability:
 
 class DepartmentScope:
     ALL = "all"
-    OWN_DEPARTMENT = "own_department"  # только деп
-    OWN_HIERARCHY = "own_hierarchy"  # деп + отдел + группа
     OWN_DEPARTMENT_FULL = "own_department_full"  # свой деп + ВСЕ отделы + ВСЕ группы
+    OWN_HIERARCHY = "own_hierarchy"  # деп + отдел + группа
+    OWN_DEPARTMENT = "own_department"  # только деп
 
 
 ALL_ROLES = {Role.VIEWER, Role.ADMIN, Role.INVENTORY_COMMISSION,
@@ -90,10 +90,9 @@ ROLE_CAPABILITIES: dict = {
 ROLE_DEPARTMENT_SCOPE: dict = {
     Role.VIEWER: DepartmentScope.OWN_HIERARCHY,
     Role.ASSET_RESPONSIBLE: DepartmentScope.OWN_HIERARCHY,
-    # Role.ASSETS_MANAGER: DepartmentScope.OWN_HIERARCHY,
     Role.ASSETS_MANAGER: DepartmentScope.OWN_DEPARTMENT_FULL,
-    Role.ADMIN: DepartmentScope.ALL,
     Role.INVENTORY_COMMISSION: DepartmentScope.ALL,
+    Role.ADMIN: DepartmentScope.ALL,
 }
 
 

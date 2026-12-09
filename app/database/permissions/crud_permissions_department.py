@@ -77,7 +77,7 @@ async def get_available_departments_for_user(
             "department": row.department or "",
             "department_code": row.department_code or "",
             "name_group": row.name_group or "",
-            "parent_department": parent_department or ""
+            "parent_department": parent_department
         })
 
     return result_list

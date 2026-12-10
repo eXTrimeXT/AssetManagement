@@ -215,6 +215,8 @@ async def preview_excel_row(
 ) -> Dict[str, Any]:
     name = normalize(excel_row.get("name"))
     inv_id = clean_inventory_id(excel_row.get("inventory_id"))
+    if len(inv_id) == 11:
+        inv_id = f"0{inv_id}"
     sn = normalize(excel_row.get("serial_number"))
 
     comment = parse_text(excel_row.get("comment"))
@@ -235,8 +237,11 @@ async def preview_excel_row(
         }
 
     conditions = []
-    if inv_id is not None: conditions.append(Asset.inventory_id == inv_id)
-    if sn is not None: conditions.append(Asset.serial_number == sn)
+    if inv_id is not None:
+        # conditions.append(Asset.inventory_id == inv_id)
+        conditions.append(Asset.inventory_id.ilike(f"%{inv_id}"))
+    if sn is not None:
+        conditions.append(Asset.serial_number == sn)
 
     if conditions:
         stmt = select(Asset).where(or_(*conditions))

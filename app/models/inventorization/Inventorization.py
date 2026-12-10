@@ -48,10 +48,12 @@ class InventorizationSession(Base):
     end_date = Column(DateTime(timezone=True), nullable=True)
     created_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True)
     created_by_role = Column(String(), nullable=True)  # роль создателя сессии
+    closed_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True)
 
     items = relationship("InventorizationItem", back_populates="session", cascade="all, delete-orphan")
     asset_type = relationship("AssetType", foreign_keys=[asset_type_id])
     creator = relationship("Employee", foreign_keys=[created_by], lazy="selectin")
+    closed = relationship("Employee", foreign_keys=[closed_by], lazy="selectin")
 
     @property
     def status_ru(self) -> Optional[str]:
@@ -63,6 +65,13 @@ class InventorizationSession(Base):
     def created_by_full_name(self) -> Optional[str]:
         if self.creator:
             parts = [p for p in [self.creator.last_name, self.creator.first_name, self.creator.middle_name] if p]
+            return " ".join(parts) if parts else None
+        return None
+
+    @property
+    def closed_by_full_name(self) -> Optional[str]:
+        if self.closed:
+            parts = [p for p in [self.closed.last_name, self.closed.first_name, self.closed.middle_name] if p]
             return " ".join(parts) if parts else None
         return None
 

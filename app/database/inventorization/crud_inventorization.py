@@ -79,17 +79,23 @@ async def get_inventory_sessions_list(
         material_id: Optional[str] = None,
         current_user_role: Optional[str] = None,
 ) -> dict:
+    from sqlalchemy.orm import aliased
+
+    CreatorEmployee = aliased(Employee, name="creator_emp")
+    ClosedByEmployee = aliased(Employee, name="closed_by_emp")
+
     query = (
         select(
             InventorizationSession,
             func.concat_ws(
-                ' ',
-                Employee.last_name,
-                Employee.first_name,
-                Employee.middle_name
-            ).label('creator_full_name')
+                ' ', CreatorEmployee.last_name, CreatorEmployee.first_name, CreatorEmployee.middle_name,
+            ).label("creator_full_name"),
+            func.concat_ws(
+                ' ', ClosedByEmployee.last_name, ClosedByEmployee.first_name, ClosedByEmployee.middle_name,
+            ).label("closed_by_full_name"),
         )
-        .outerjoin(Employee, InventorizationSession.created_by == Employee.employee_id)
+        .outerjoin(CreatorEmployee, InventorizationSession.created_by == CreatorEmployee.employee_id)
+        .outerjoin(ClosedByEmployee, InventorizationSession.closed_by == ClosedByEmployee.employee_id)
     )
 
     # === ФИЛЬТР ПО РОЛИ СОЗДАТЕЛЯ В ЗАВИСИМОСТИ ОТ РОЛИ ТЕКУЩЕГО ПОЛЬЗОВАТЕЛЯ ===
@@ -178,6 +184,7 @@ async def get_inventory_sessions_list(
     for row in rows:
         session = row[0]
         creator_full_name = row[1]
+        closed_by_full_name = row[2]
         sessions_data.append({
             "session_id": session.session_id,
             "asset_type_id": session.asset_type_id,
@@ -196,6 +203,8 @@ async def get_inventory_sessions_list(
             "end_date": session.end_date,
             "created_by": session.created_by,
             "created_by_full_name": creator_full_name,
+            "closed_by": session.closed_by,
+            "closed_by_full_name": closed_by_full_name,
             "subject_to_inventory": session.subject_to_inventory,
         })
     total_pages = (total + page_size - 1) // page_size if total > 0 else 0
@@ -769,7 +778,7 @@ async def update_inventory_item_note(
     await db.commit()
     return True
 
-async def complete_inventory_session(db: AsyncSession, session_id: int, updated_by: str) -> Optional[InventorizationSession]:
+async def complete_inventory_session(db: AsyncSession, session_id: int, closed_by: str) -> Optional[InventorizationSession]:
     session = await get_inventory_session_by_id(db, session_id)
     if not session:
         raise ValueError("Сессия не найдена.")
@@ -790,12 +799,13 @@ async def complete_inventory_session(db: AsyncSession, session_id: int, updated_
         await db.execute(
             update(Asset)
             .where(Asset.asset_id == item.asset_id)
-            .values(quantity=item.quantity_fact, updated_by=updated_by)
+            .values(quantity=item.quantity_fact, updated_by=closed_by)
         )
 
     # Меняем статус сессии
     session.status = InventorizationStatus.COMPLETED
     session.end_date = datetime.now()
+    session.closed_by = closed_by
 
     # Находим всех ответственных для уведомлений
     result_assets = await db.execute(
@@ -819,16 +829,16 @@ async def complete_inventory_session(db: AsyncSession, session_id: int, updated_
             db=db,
             employee_id=emp_id,
             session_id=session_id,
-            initiator_id=updated_by,
+            initiator_id=closed_by,
         )
 
     if not responsible_employees:
         logger.debug(f"Ответственные не найдены для сессии {session.session_id}. Уведомляем создателя.")
         await notify_inventory_completed(
             db=db,
-            employee_id=updated_by,
+            employee_id=closed_by,
             session_id=session.session_id,
-            initiator_id=updated_by,
+            initiator_id=closed_by,
         )
 
     # Сохраняем и сессию, и созданные уведомления в БД!

@@ -251,3 +251,80 @@ async def create_inventory_sessions_job(
                 )
         except Exception as update_err:
             logger.error(f"[INVENTORY BACKGROUND] Не удалось обновить статус задачи: {update_err}")
+
+async def import_inventory_from_excel_job(
+        task_id: str,
+        file_path: str,
+        creator_employee_id: str,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        subject_to_inventory: bool = True,
+        sheet_names: Optional[list] = None,
+):
+    """
+    Фоновая задача импорта сессий инвентаризации из Excel.
+    Обновляет статус задачи в БД (InventoryCreationTask) по мере выполнения.
+    """
+    import os
+    from app.database.inventorization.crud_inventory_creation_task import update_task_status
+    from app.database.inventorization.crud_inventorization import import_inventory_from_excel
+
+    logger.info(
+        f"[EXCEL IMPORT JOB] Старт. task_id={task_id}, file={file_path}"
+    )
+
+    try:
+        # Статус → in_progress
+        async with async_session() as db:
+            await update_task_status(
+                db=db, task_id=task_id, status=InventorizationStatus.IN_PROGRESS
+            )
+
+        # Импорт
+        async with async_session() as db:
+            result = await import_inventory_from_excel(
+                db=db,
+                file_path=file_path,
+                creator_employee_id=creator_employee_id,
+                task_id=task_id,
+                start_date=start_date,
+                end_date=end_date,
+                subject_to_inventory=subject_to_inventory,
+                sheet_names_filter=sheet_names,
+            )
+            created_session_ids = [s.session_id for s in result if s and s.session_id]
+
+            await update_task_status(
+                db=db,
+                task_id=task_id,
+                status=InventorizationStatus.COMPLETED,
+                created_session_ids=created_session_ids,
+            )
+
+        logger.info(
+            f"[EXCEL IMPORT JOB] Завершено. Создано сессий: {len(created_session_ids)}"
+        )
+
+    except Exception as e:
+        logger.error(
+            f"[EXCEL IMPORT JOB] Ошибка: {e}", exc_info=True
+        )
+        try:
+            async with async_session() as db:
+                await update_task_status(
+                    db=db,
+                    task_id=task_id,
+                    status=InventorizationStatus.ERROR,
+                    error_message=str(e),
+                )
+        except Exception as update_err:
+            logger.error(f"[EXCEL IMPORT JOB] Не удалось обновить статус: {update_err}")
+
+    finally:
+        # Удаляем временный файл
+        try:
+            if os.path.exists(file_path):
+                os.remove(file_path)
+                logger.debug(f"[EXCEL IMPORT JOB] Временный файл удалён: {file_path}")
+        except Exception as e:
+            logger.warning(f"[EXCEL IMPORT JOB] Не удалось удалить файл: {e}")

@@ -1,7 +1,9 @@
 import io
+import os
 import re
 from datetime import datetime, date
-from typing import Optional, Sequence, Tuple, List
+from typing import Optional, Sequence, Tuple, List, Dict
+from openpyxl import load_workbook
 
 import logging
 
@@ -1108,3 +1110,576 @@ async def export_inventory_session_to_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
+
+
+# ИМПОРТ СЕССИЙ ИЗ EXCEL
+async def import_inventory_from_excel(
+        db: AsyncSession,
+        file_path: str,
+        creator_employee_id: str,
+        task_id: Optional[str] = None,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        subject_to_inventory: bool = True,
+        sheet_names_filter: Optional[List[str]] = None,
+) -> List[InventorizationSession]:
+    """
+    Импорт сессий инвентаризации из Excel-файла.
+
+    - Одна сессия на каждый лист (МЮ, не МЮ, Выгрузка RDC...).
+    - Из листа берём: колонка A (Основное средство → номер ОС), колонка L (Ответственное МВЗ → cost_center_code_from).
+    - Колонка K (МВЗ владельца → cost_center_code) НЕ используется.
+    - Активы берутся ТОЛЬКО из SAP по inventory_number.
+    - Прогресс пишется в InventoryCreationTask через increment_task_progress.
+    """
+    logger.info(
+        f"[EXCEL IMPORT] Старт. task_id={task_id}, creator={creator_employee_id}, "
+        f"file={file_path}"
+    )
+
+    created_sessions_data: List[InventorizationSession] = []
+
+    # Вспомогательная функция обновления прогресса (через отдельную сессию БД)
+    async def _update_progress(session_id: Optional[int] = None, failed: bool = False):
+        if not task_id:
+            return
+        try:
+            async with async_session() as progress_db:
+                await increment_task_progress(
+                    db=progress_db,
+                    task_id=task_id,
+                    session_id=session_id,
+                    failed=failed,
+                )
+        except Exception as e:
+            logger.warning(f"[EXCEL IMPORT] Не удалось обновить прогресс {task_id}: {e}")
+
+    # Открываем Excel
+    wb = load_workbook(file_path, data_only=True, read_only=True)
+
+    # Фильтр листов
+    target_sheets = sheet_names_filter if sheet_names_filter else wb.sheetnames
+    target_sheets = [s for s in target_sheets if s in wb.sheetnames]
+
+    if not target_sheets:
+        wb.close()
+        logger.warning(f"[EXCEL IMPORT] Нет подходящих листов")
+        return []
+
+    try:
+        for sheet_name in target_sheets:
+            try:
+                ws = wb[sheet_name]
+                session_data = await _create_session_from_excel_sheet(
+                    db=db,
+                    ws=ws,
+                    sheet_name=sheet_name,
+                    creator_employee_id=creator_employee_id,
+                    start_date=start_date,
+                    end_date=end_date,
+                    subject_to_inventory=subject_to_inventory,
+                )
+                if session_data is not None:
+                    created_sessions_data.append(session_data)
+                    await _update_progress(session_id=session_data.session_id)
+                else:
+                    await _update_progress(failed=True)
+            except Exception as e:
+                logger.error(
+                    f"[EXCEL IMPORT] Ошибка на листе '{sheet_name}': {e}",
+                    exc_info=True,
+                )
+                await _update_progress(failed=True)
+    finally:
+        wb.close()
+
+    logger.info(
+        f"[EXCEL IMPORT] Завершено. Создано сессий: {len(created_sessions_data)}"
+    )
+    return created_sessions_data
+
+
+async def _create_session_from_excel_sheet(
+        db: AsyncSession,
+        ws,
+        sheet_name: str,
+        creator_employee_id: str,
+        start_date: Optional[datetime],
+        end_date: Optional[datetime],
+        subject_to_inventory: bool,
+) -> Optional[InventorizationSession]:
+    """Создаёт одну сессию по листу Excel."""
+    from app.scheduler.jobs.check_start_and_finish_inventorization import (
+        start_inventory_session_job,
+        complete_inventory_session_job,
+    )
+
+    # === 1. ПАРСИНГ ЛИСТА ===
+    rows = list(ws.iter_rows(values_only=True))
+    if not rows:
+        logger.debug(f"[EXCEL IMPORT] Лист '{sheet_name}' пуст")
+        return None
+
+    # Ищем строку-заголовок
+    header_idx = None
+    header = None
+    for i, row in enumerate(rows[:5]):  # заголовок обычно в первых 5 строках
+        row_str = [str(c).strip() if c is not None else "" for c in row]
+        if any("Основное средство" in c for c in row_str) or any("ОС число" in c for c in row_str) or any("Asset" in c for c in row_str):
+            header_idx = i
+            header = row_str
+            break
+
+    if header_idx is None:
+        logger.warning(f"[EXCEL IMPORT] Лист '{sheet_name}': не найден заголовок")
+        return None
+
+    def _find_col(*names) -> Optional[int]:
+        for name in names:
+            for idx, h in enumerate(header):
+                if name.lower() in h.lower():
+                    return idx
+        return None
+
+    col_asset = _find_col("Основное средство", "ОС число", "Asset")
+    col_mvz_from = _find_col("Ответственное МВЗ", "Resp. Cost Center")
+
+    if col_asset is None:
+        logger.warning(f"[EXCEL IMPORT] Лист '{sheet_name}': нет колонки 'Основное средство'")
+        return None
+
+    if col_mvz_from is None:
+        logger.warning(f"[EXCEL IMPORT] Лист '{sheet_name}': нет колонки 'Ответственное МВЗ'")
+        return None
+
+    # Собираем: {asset_num → {mvz_from}}
+    assets_data: Dict[str, dict] = {}
+    for row in rows[header_idx + 1:]:
+        if not row or col_asset >= len(row):
+            continue
+        raw = row[col_asset]
+        if raw is None:
+            continue
+        asset_num = str(raw).strip()
+        if not asset_num or not asset_num.isdigit():
+            continue
+
+        mvz_from = None
+        if col_mvz_from < len(row) and row[col_mvz_from]:
+            mvz_from = str(row[col_mvz_from]).strip()
+
+        assets_data[asset_num] = {"mvz_from": mvz_from}
+
+    if not assets_data:
+        logger.debug(f"[EXCEL IMPORT] Лист '{sheet_name}': нет номеров ОС")
+        return None
+
+    logger.info(
+        f"[EXCEL IMPORT] Лист '{sheet_name}': уникальных номеров ОС = {len(assets_data)}"
+    )
+
+    # === 2. ПОИСК В SAP ===
+    sap_items, not_found = await _fetch_sap_assets_by_inventory_numbers(
+        asset_nums=list(assets_data.keys()),
+        subject_to_inventory=subject_to_inventory,
+    )
+
+    logger.info(
+        f"[EXCEL IMPORT] Лист '{sheet_name}': найдено в SAP = {len(sap_items)}, "
+        f"не найдено = {len(not_found)}"
+    )
+
+    if not sap_items:
+        logger.warning(f"[EXCEL IMPORT] Лист '{sheet_name}': ни один актив не найден в SAP")
+        return None
+
+    # === 3. ФОРМИРУЕМ ДАННЫЕ ДЛЯ СЕССИИ ===
+    # Уникальные cost_center_code_from
+    unique_mvz_from: List[str] = []
+    seen = set()
+    for item in sap_items:
+        orig_num = item.get("original_num")
+        mvz = assets_data.get(orig_num, {}).get("mvz_from")
+        if mvz and mvz not in seen:
+            seen.add(mvz)
+            unique_mvz_from.append(mvz)
+
+    # department_codes — уникальные через запятую, обрезаем до 255
+    department_codes_str = ",".join(unique_mvz_from)[:255] if unique_mvz_from else None
+
+    # Имя департамента — по первому коду
+    department_name_value: Optional[str] = None
+    department_shortname_value: Optional[str] = None
+    if unique_mvz_from:
+        first_code = unique_mvz_from[0].strip().upper()
+        dept_result = await db.execute(
+            select(SapDepartment).where(SapDepartment.department_code == first_code)
+        )
+        dept = dept_result.scalar_one_or_none()
+        if dept:
+            department_name_value = dept.department_name
+            department_shortname_value = dept.department_shortname
+
+    # Краткое имя сессии (≤500 символов)
+    short_parts = [f"Excel: {sheet_name}"]
+    if unique_mvz_from:
+        short_parts.append(f"МВЗ: {len(unique_mvz_from)}")
+    short_parts.append(f"Активов: {len(sap_items)}")
+    session_asset_type_name = " | ".join(short_parts)[:500]
+
+    asset_type_en_name = f"excel_{sheet_name.lower().replace(' ', '_')}"[:100]
+    asset_type_display_name_value = f"Excel: {sheet_name}"[:500]
+
+    initial_status = determine_inventory_status(start_date, end_date)
+
+    # === 4. СОЗДАЁМ СЕССИЮ ===
+    session = InventorizationSession(
+        asset_type_id=None,
+        department_codes=department_codes_str,
+        department_name=department_name_value,
+        department_shortname=department_shortname_value,
+        material_class_name=None,
+        material_class_code=None,
+        asset_type_display_name=asset_type_display_name_value,
+        asset_type_name=session_asset_type_name,
+        asset_type_en_name=asset_type_en_name,
+        subject_to_inventory=subject_to_inventory,
+        status=initial_status,
+        created_by=creator_employee_id,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    db.add(session)
+    await db.flush()
+
+    # === 5. СОЗДАЁМ ITEMS ===
+    items: List[InventorizationItem] = []
+    seen_keys: set = set()
+
+    for found in sap_items:
+        sap_item = found["sap_item"]
+        mat_id = str(sap_item.get("material_id", "")).strip() or None
+        inv_num = str(sap_item.get("inventory_number", "")).strip() or None
+
+        key = (mat_id, inv_num)
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+
+        raw_serial = sap_item.get("long_serial_number") or sap_item.get("serial_number")
+        clean_serial = raw_serial.strip() if isinstance(raw_serial, str) else raw_serial
+
+        items.append(InventorizationItem(
+            session_id=session.session_id,
+            asset_id=None,
+            material_id=mat_id,
+            asset_name=sap_item.get("base_material_name"),
+            is_checked=False,
+            serial_number=clean_serial or None,
+            inventory_id=inv_num,
+            quantity=int(sap_item.get("quantity", 1)) if sap_item.get("quantity") else 1,
+            quantity_fact=None,
+        ))
+
+    db.add_all(items)
+    await db.flush()
+
+    # === 6. ПЛАНИРОВЩИК ===
+    now = datetime.now()
+    if start_date and start_date > now and initial_status == InventorizationStatus.PENDING:
+        async_scheduler.add_job(
+            start_inventory_session_job,
+            trigger=DateTrigger(run_date=start_date),
+            args=[session.session_id],
+            id=f"inventory_start_{session.session_id}",
+            replace_existing=True,
+            name=f"Start inventory session {session.session_id}",
+        )
+    if end_date and end_date > now:
+        async_scheduler.add_job(
+            complete_inventory_session_job,
+            trigger=DateTrigger(run_date=end_date),
+            args=[session.session_id],
+            id=f"inventory_end_{session.session_id}",
+            replace_existing=True,
+            name=f"Complete inventory session {session.session_id}",
+        )
+
+    await db.commit()
+    await db.refresh(session)
+
+    logger.info(
+        f"[EXCEL IMPORT] Лист '{sheet_name}': сессия #{session.session_id} "
+        f"создана с {len(items)} активами"
+    )
+    return session
+
+
+# async def _fetch_sap_assets_by_inventory_numbers(
+#         asset_nums: List[str],
+#         subject_to_inventory: bool = True,
+# ) -> tuple[List[dict], List[str]]:
+#     """
+#     Ищет активы в SAP по списку номеров ОС (inventory_number).
+#
+#     Нормализует номер: SAP хранит 12-значный ("010000000015"),
+#     а в Excel — 11-значный ("10000000015"). Функция fetch_sap_materials
+#     уже делает `if len == 11: f"0{...}"`, но только для одного номера.
+#
+#     Возвращает (найденные SAP-элементы с original_num, ненайденные номера).
+#     """
+#     subject_mode = "NOT_NULLS" if subject_to_inventory else "ALL"
+#     found: List[dict] = []
+#     found_nums: set = set()
+#
+#     # Делаем батчами (если SAP не поддерживает ';' для inventory_number — fallback на поштучно)
+#     BATCH_SIZE = 50
+#     for i in range(0, len(asset_nums), BATCH_SIZE):
+#         batch = asset_nums[i:i + BATCH_SIZE]
+#
+#         # Пробуем батч через ';'
+#         batch_param = "; ".join(batch)
+#         try:
+#             sap_response = await fetch_sap_materials(
+#                 offset=0,
+#                 page_size=1000,
+#                 material_id=None,
+#                 search_mode="ALL",
+#                 base_material_name_like=None,
+#                 inventory_number=batch_param,
+#                 serial_number=None,
+#                 employee_id=None,
+#                 cost_center_code_from=None,
+#                 cost_center_code_from_search_mode="ALL",
+#                 cost_center_shortname_from=None,
+#                 cost_center_code=None,
+#                 cost_center_shortname=None,
+#                 material_class=None,
+#                 subject_to_inventory=subject_mode,
+#                 is_write_off_date="NULLS"
+#             )
+#             items = []
+#             if sap_response.get("success") and "response" in sap_response:
+#                 items = sap_response["response"].get("data") or []
+#
+#             if items:
+#                 # Определяем оригинальный номер для каждого полученного элемента
+#                 for sap_item in items:
+#                     inv_num = str(sap_item.get("inventory_number", "")).strip()
+#                     orig = None
+#                     for num in batch:
+#                         if num == inv_num or f"0{num}" == inv_num or num.lstrip("0") == inv_num.lstrip("0"):
+#                             orig = num
+#                             break
+#                     if orig and orig not in found_nums:
+#                         found_nums.add(orig)
+#                         found.append({"sap_item": sap_item, "original_num": orig})
+#             else:
+#                 # Fallback: поштучно
+#                 logger.debug(f"[EXCEL IMPORT] Батч {i // BATCH_SIZE + 1} пуст, fallback на поштучный поиск")
+#                 for num in batch:
+#                     if len(num) == 11:
+#                         num = f"0{num}"
+#                     try:
+#                         single_response = await fetch_sap_materials(
+#                             offset=0,
+#                             page_size=10,
+#                             material_id=num,
+#                             search_mode="ALL",
+#                             base_material_name_like=None,
+#                             inventory_number=None,
+#                             serial_number=None,
+#                             employee_id=None,
+#                             cost_center_code_from=None,
+#                             cost_center_code_from_search_mode="ALL",
+#                             cost_center_shortname_from=None,
+#                             cost_center_code=None,
+#                             cost_center_shortname=None,
+#                             material_class=None,
+#                             subject_to_inventory=subject_mode,
+#                             # is_write_off_date="NULLS"
+#                         )
+#                         if single_response.get("success") and "response" in single_response:
+#                             single_items = single_response["response"].get("data") or []
+#                             for sap_item in single_items:
+#                                 if num not in found_nums:
+#                                     found_nums.add(num)
+#                                     found.append({"sap_item": sap_item, "original_num": num})
+#                     except Exception as e:
+#                         logger.warning(f"[EXCEL IMPORT] Ошибка поиска {num}: {e}")
+#             # === ЛОГИРОВАНИЕ НЕ НАЙДЕННЫХ АКТИВОВ ===
+#             not_found_nums = set(batch) - found_nums
+#
+#             if not_found_nums:
+#                 for num in sorted(not_found_nums):
+#                     logger.warning(f"[EXCEL IMPORT] Актив не найден в SAP: inventory_id={num}")
+#
+#                 # === ЗАПИСЬ В ОДИН CSV (с дедупликацией) ===
+#                 try:
+#                     import csv
+#                     import os
+#                     from datetime import datetime
+#
+#                     reports_dir = os.path.join("reports", "excel_import")
+#                     os.makedirs(reports_dir, exist_ok=True)
+#                     file_path = os.path.join(reports_dir, "not_found_sap.csv")
+#
+#                     existing: set[str] = set()
+#                     if os.path.isfile(file_path):
+#                         with open(file_path, "r", encoding="utf-8-sig", newline="") as f:
+#                             reader = csv.reader(f, delimiter=";")
+#                             next(reader, None)
+#                             for row in reader:
+#                                 if row and row[0].strip():
+#                                     existing.add(row[0].strip())
+#
+#                     new_nums = sorted(n for n in not_found_nums if n.strip() not in existing)
+#
+#                     if new_nums:
+#                         file_exists = os.path.isfile(file_path)
+#                         with open(file_path, "a", encoding="utf-8-sig", newline="") as f:
+#                             writer = csv.writer(f, delimiter=";")
+#                             if not file_exists:
+#                                 writer.writerow(["inventory_id", "reason", "checked_at"])
+#                             checked_at = datetime.now().isoformat(timespec="seconds")
+#                             for num in new_nums:
+#                                 writer.writerow([num, "not_found_in_sap", checked_at])
+#                         logger.info(
+#                             f"[EXCEL IMPORT] Дописано {len(new_nums)} новых не найденных "
+#                             f"(всего в файле: {len(existing) + len(new_nums)}). Файл: {file_path}"
+#                         )
+#                     else:
+#                         logger.info(
+#                             f"[EXCEL IMPORT] Все {len(not_found_nums)} не найденных уже есть в файле: {file_path}"
+#                         )
+#                 except Exception as e:
+#                     logger.error(f"[EXCEL IMPORT] Не удалось записать CSV: {e}", exc_info=True)
+#         except Exception as e:
+#             logger.error(f"[EXCEL IMPORT] Ошибка батча {i // BATCH_SIZE + 1}: {e}", exc_info=True)
+#
+#     not_found = [num for num in asset_nums if num not in found_nums]
+#     return found, not_found
+
+
+async def _fetch_sap_assets_by_inventory_numbers(
+        asset_nums: List[str],
+        subject_to_inventory: bool = True,
+) -> tuple[List[dict], List[str]]:
+    """
+    Ищет активы в SAP по списку номеров ОС (inventory_number).
+    Возвращает (найденные SAP-элементы с original_num, ненайденные номера).
+    """
+    subject_mode = "NOT_NULLS" if subject_to_inventory else "ALL"
+    found: List[dict] = []
+    found_nums: set = set()
+
+    # === ОДИН файл с датой ===
+    from datetime import datetime as _dt
+    import csv as _csv
+    import os as _os
+
+    reports_dir = _os.path.join("reports", "excel_import")
+    _os.makedirs(reports_dir, exist_ok=True)
+    date_str = _dt.now().strftime("%Y%m%d_%H%M%S")
+    not_found_file = _os.path.join(reports_dir, f"not_found_sap_{date_str}.csv")
+
+    def _write_not_found(nums: set[str]):
+        """Дописывает не найденные в CSV (один файл на запуск функции)."""
+        if not nums:
+            return
+        try:
+            file_exists = _os.path.isfile(not_found_file)
+            with open(not_found_file, "a", encoding="utf-8-sig", newline="") as f:
+                writer = _csv.writer(f, delimiter=";")
+                if not file_exists:
+                    writer.writerow(["material_id", "reason", "checked_at"])
+                checked_at = _dt.now().isoformat(timespec="seconds")
+                for num in sorted(nums):
+                    writer.writerow([num, "not_found_in_sap", checked_at])
+        except Exception as e:
+            logger.error(f"[EXCEL IMPORT] Не удалось записать CSV: {e}", exc_info=True)
+
+    BATCH_SIZE = 50
+    for i in range(0, len(asset_nums), BATCH_SIZE):
+        batch = asset_nums[i:i + BATCH_SIZE]
+        found_in_batch: set[str] = set()   # ← локально на батч
+
+        batch_param = "; ".join(batch)
+        try:
+            sap_response = await fetch_sap_materials(
+                offset=0, page_size=1000, material_id=None, search_mode="ALL",
+                base_material_name_like=None, inventory_number=batch_param,
+                serial_number=None, employee_id=None,
+                cost_center_code_from=None, cost_center_code_from_search_mode="ALL",
+                cost_center_shortname_from=None, cost_center_code=None,
+                cost_center_shortname=None, material_class=None,
+                subject_to_inventory=subject_mode, is_write_off_date="NULLS",
+            )
+            items = []
+            if sap_response.get("success") and "response" in sap_response:
+                items = sap_response["response"].get("data") or []
+
+            if items:
+                for sap_item in items:
+                    inv_num = str(sap_item.get("inventory_number", "")).strip()
+                    orig = None
+                    for num in batch:
+                        if (num == inv_num
+                                or f"0{num}" == inv_num
+                                or num.lstrip("0") == inv_num.lstrip("0")):
+                            orig = num
+                            break
+                    if orig and orig not in found_nums:
+                        found_nums.add(orig)
+                        found_in_batch.add(orig)
+                        found.append({"sap_item": sap_item, "original_num": orig})
+            else:
+                # === FALLBACK: поштучно (только если батч пуст) ===
+                logger.debug(
+                    f"[EXCEL IMPORT] Батч {i // BATCH_SIZE + 1} пуст, "
+                    f"fallback на поштучный поиск ({len(batch)} шт.)"
+                )
+                for num in batch:
+                    normalized_num = f"0{num}" if len(num) == 11 else num
+                    try:
+                        single_response = await fetch_sap_materials(
+                            offset=0,
+                            page_size=10,
+                            material_id=normalized_num,
+                            search_mode="ALL",
+                            base_material_name_like=None,
+                            inventory_number=None,
+                            serial_number=None,
+                            employee_id=None,
+                            cost_center_code_from=None,
+                            cost_center_code_from_search_mode="ALL",
+                            cost_center_shortname_from=None,
+                            cost_center_code=None,
+                            cost_center_shortname=None,
+                            material_class=None,
+                            subject_to_inventory=subject_mode,
+                        )
+                        if single_response.get("success") and "response" in single_response:
+                            single_items = single_response["response"].get("data") or []
+                            for sap_item in single_items:
+                                if num not in found_nums:
+                                    found_nums.add(num)
+                                    found_in_batch.add(num)
+                                    found.append({"sap_item": sap_item, "original_num": num})
+                    except Exception as e:
+                        logger.warning(f"[EXCEL IMPORT] Ошибка поиска {num}: {e}")
+        except Exception as e:
+            logger.error(f"[EXCEL IMPORT] Ошибка батча {i // BATCH_SIZE + 1}: {e}", exc_info=True)
+
+        # === ВЫЧИСЛЯЕМ НЕ НАЙДЕННЫЕ — ПОСЛЕ fallback ===
+        not_found_in_batch = set(batch) - found_in_batch
+        if not_found_in_batch:
+            for num in sorted(not_found_in_batch):
+                logger.warning(f"[EXCEL IMPORT] Актив не найден в SAP: inventory_id={num}")
+            _write_not_found(not_found_in_batch)
+
+    if _os.path.isfile(not_found_file):
+        logger.info(f"[EXCEL IMPORT] Файл с не найденными: {not_found_file}")
+
+    not_found = [num for num in asset_nums if num not in found_nums]
+    return found, not_found

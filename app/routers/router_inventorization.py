@@ -1,9 +1,12 @@
 import math
+import os
+import tempfile
 import uuid
 from datetime import date
 from typing import Optional, Literal, List
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
+from openpyxl import load_workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 from datetime import datetime
@@ -40,7 +43,7 @@ from app.services.auth.auth_service import require_authorized_user, get_token_fr
 from app.schemas.PaginationResponse import PaginatedResponse
 from app.services.auth.permission_checker import require_capability, Capability, resolve_cost_center_filter, _get_user_role, Role
 from app.scheduler.scheduler import async_scheduler
-from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job
+from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job, import_inventory_from_excel_job
 from app.models.inventorization.Inventorization import InventorizationStatus
 
 router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inventorization"])
@@ -711,3 +714,129 @@ async def export_session_to_excel(
         return await export_inventory_session_to_excel(db, session_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@router_inventorization.post(
+    "/sessions/import-from-excel",
+    summary="Импорт сессий инвентаризации из Excel (фоновая задача)",
+    description=(
+            "RU: Принимает Excel-файл и запускает фоновое создание сессий инвентаризации "
+            "по листам (МЮ, не МЮ, Выгрузка RDC и т.д.).\n\n"
+            "Из листа берутся:\n"
+            "- колонка **A** «Основное средство» → номер ОС (inventory_number);\n"
+            "- колонка **L** «Ответственное МВЗ» → cost_center_code_from.\n\n"
+            "Активы берутся ТОЛЬКО из SAP. Возвращает `task_id` для отслеживания прогресса "
+            "через `GET /inventorization/sessions/creation-tasks/{task_id}/status`."
+    ),
+)
+async def import_sessions_from_excel(
+        request: Request,
+        file: UploadFile = File(..., description="Excel-файл (.xlsx)"),
+        start_date: Optional[datetime] = Query(None, description="Дата начала"),
+        end_date: Optional[datetime] = Query(None, description="Дата окончания"),
+        subject_to_inventory: bool = Query(True, description="Подлежит инвентаризации"),
+        sheet_names: Optional[str] = Query(
+            None,
+            description="Список листов через ';'. По умолчанию — все. Пример: 'МЮ;не МЮ;Выгрузка RDC'",
+        ),
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY)),
+):
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xls")):
+        raise HTTPException(status_code=400, detail="Ожидается Excel-файл (.xlsx)")
+
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Файл пуст")
+
+    # Валидация дат
+    if (start_date and not end_date) or (not start_date and end_date):
+        raise HTTPException(
+            status_code=400,
+            detail="Укажите обе даты (start_date и end_date) или ни одну",
+        )
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(status_code=400, detail="start_date > end_date")
+
+    # Парсим фильтр листов
+    sheet_filter: Optional[List[str]] = None
+    if sheet_names:
+        sheet_filter = [s.strip() for s in sheet_names.split(";") if s.strip()]
+
+    # Сохраняем файл во временную папку
+    task_id = str(uuid.uuid4())
+    tmp_dir = tempfile.gettempdir()
+    file_path = os.path.join(tmp_dir, f"inventory_import_{task_id}.xlsx")
+    try:
+        with open(file_path, "wb") as f:
+            f.write(contents)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Не удалось сохранить файл: {e}")
+
+    # Считаем листы (синхронно, быстро)
+    try:
+        wb = load_workbook(file_path, data_only=True, read_only=True)
+        all_sheets = wb.sheetnames
+        target_sheets = (
+            [s for s in sheet_filter if s in all_sheets] if sheet_filter else all_sheets
+        )
+        wb.close()
+    except Exception as e:
+        os.remove(file_path)
+        raise HTTPException(status_code=400, detail=f"Не удалось открыть Excel: {e}")
+
+    if not target_sheets:
+        os.remove(file_path)
+        raise HTTPException(
+            status_code=400,
+            detail=f"В файле нет нужных листов: {sheet_filter or all_sheets}",
+        )
+
+    total_sessions = len(target_sheets)
+
+    # Создаём задачу
+    await create_inventory_creation_task(
+        db=db,
+        task_id=task_id,
+        employee_id=current_user.employee_id,
+        total_sessions_to_create=total_sessions,
+        parameters={
+            "type": "excel_import",
+            "file_name": file.filename,
+            "sheet_names": target_sheets,
+            "start_date": start_date.isoformat() if start_date else None,
+            "end_date": end_date.isoformat() if end_date else None,
+            "subject_to_inventory": subject_to_inventory,
+        },
+    )
+
+    # Ставим job в планировщик
+    job_id = f"import_inventory_excel_{task_id[:12]}"
+    async_scheduler.add_job(
+        import_inventory_from_excel_job,
+        trigger="date",
+        run_date=datetime.now(),
+        kwargs={
+            "task_id": task_id,
+            "file_path": file_path,
+            "creator_employee_id": current_user.employee_id,
+            "start_date": start_date,
+            "end_date": end_date,
+            "subject_to_inventory": subject_to_inventory,
+            "sheet_names": target_sheets,
+        },
+        id=job_id,
+        name=f"Import inventory from Excel by {current_user.employee_id}",
+        replace_existing=True,
+    )
+
+    return {
+        "success": True,
+        "message": "Импорт сессий из Excel запущен в фоновом режиме.",
+        "task_id": task_id,
+        "total_sessions_to_create": total_sessions,
+        "creator_employee_id": current_user.employee_id,
+        "file_name": file.filename,
+        "sheet_names": target_sheets,
+    }

@@ -9,7 +9,7 @@ from app.database.assets.crud_asset_type import (
 )
 from app.schemas.assets.AssetTypeSchemas import AssetTypeCreate, AssetTypeUpdate, AssetTypeResponse
 from app.services.auth.auth_service import require_authorized_user, get_token_from_request
-from app.services.auth.permission_checker import check_permission
+from app.services.auth.permission_checker import check_permission, require_capability, Capability
 from app.services.auth.auth_service import check_assets_is_admin
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,8 @@ async def create_asset_type_endpoint(
         data: AssetTypeCreate,
         request: Request,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """
     Создать тип актива.
@@ -76,7 +77,8 @@ async def get_asset_types(
         name: Optional[str] = Query(None),
         en_name: Optional[str] = Query(None),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """
     Получить список типов активов.
@@ -121,7 +123,8 @@ async def get_asset_type(
         asset_type_id: int,
         request: Request,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     obj = await get_asset_type_by_id(db, asset_type_id)
     if not obj:
@@ -159,7 +162,8 @@ async def update_asset_type_endpoint(
         data: AssetTypeUpdate,
         request: Request,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """
     Обновить тип актива.
@@ -204,7 +208,8 @@ async def delete_asset_type_endpoint(
         asset_type_id: int,
         request: Request,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """
     Удалить тип актива.

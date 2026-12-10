@@ -23,7 +23,7 @@ from app.services.auth.auth_service import (
     get_token_from_request,
     check_assets_is_admin,
 )
-from app.services.auth.permission_checker import check_asset_permission
+from app.services.auth.permission_checker import check_asset_permission, require_capability, Capability
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,7 @@ async def create_write_off(
         request: Request,
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """Создать заявку на списание. Право `write` на тип актива обязательно."""
     asset = await get_asset_by_id(db, asset_id)
@@ -125,9 +126,10 @@ async def list_write_offs(
         status: Optional[str] = Query(None, description="Фильтр по статусу"),
         asset_id: Optional[int] = Query(None, description="Фильтр по активу"),
         page: int = Query(1, ge=1),
-        page_size: int = Query(50, ge=1, le=100),
+        page_size: int = Query(100, ge=1, le=100),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """Получить список заявок с фильтрами."""
     items, total = await get_write_offs_list(
@@ -167,6 +169,7 @@ async def get_write_off(
         write_off_id: int,
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     write_off = await get_write_off_by_id(db, write_off_id)
     if not write_off:
@@ -198,6 +201,7 @@ async def approve(
         request: Request,
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """Утвердить заявку. Только админ активов."""
     token = await get_token_from_request(request)
@@ -243,9 +247,10 @@ async def reject(
         request: Request,
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """Отклонить заявку. Только админ активов."""
-    token = await get_token_from_request(request)
+    # token = await get_token_from_request(request)
     # if not check_assets_is_admin(token):
     #     raise HTTPException(status_code=403, detail="Только админ может отклонять списание")
 

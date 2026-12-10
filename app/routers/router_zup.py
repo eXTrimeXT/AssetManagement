@@ -114,7 +114,7 @@ async def sync_zup_employee_data(
 )
 async def get_employees(
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(50, ge=1, le=100, description="Размер страницы"),
+        page_size: int = Query(100, ge=1, le=100, description="Размер страницы"),
         employee_id: Optional[str] = Query(None, description="Табельный номер"),
         search_name: Optional[str] = Query(None, max_length=100, description="Поиск по ФИО в любом порядке (например: 'Иванов Иван' или 'Иван Иванов')"),
         is_active: Optional[bool] = Query(None, description="Только действующие сотрудники"),
@@ -215,7 +215,6 @@ async def employee_by_me(
             response.division = hierarchy.division
             response.department = hierarchy.department
             response.society = hierarchy.society
-            # ... остальные поля иерархии
 
     # Загружаем должность отдельно
     if employee.position_guid:

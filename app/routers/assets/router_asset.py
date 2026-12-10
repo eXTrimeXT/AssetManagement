@@ -15,13 +15,11 @@ from app.database.assets.crud_asset import (
     get_asset_children,
     bulk_enrich_assets
 )
-from app.schemas.assets.AssetSchemas import AssetCreate, AssetUpdate, AssetResponse, AssetShortResponse, QRCodeRequest
-from app.services.auth.auth_service import (
-    require_authorized_user,
-)
-from app.services.auth.permission_checker import check_asset_permission
-from app.schemas.PaginationResponse import PaginatedResponse
+from app.services.auth.auth_service import require_authorized_user
+from app.services.auth.permission_checker import require_capability, Capability, check_asset_permission, resolve_cost_center_filter
 from app.services.assets.asset_list_service import get_assets_list_with_sap
+from app.schemas.assets.AssetSchemas import AssetCreate, AssetUpdate, AssetResponse, AssetShortResponse, QRCodeRequest
+from app.schemas.PaginationResponse import PaginatedResponse
 
 # for QR-code
 import qrcode
@@ -63,6 +61,7 @@ def parse_service_period_range(period_str: Optional[str]) -> tuple[Optional[date
     return None, None
 
 
+# Создание (VIEWER [x], ASSET_RESPONSIBLE/ASSETS_MANAGER/ADMIN [+] )
 @router_assets.post(
     "/",
     response_model=AssetResponse,
@@ -77,28 +76,32 @@ async def create_asset_endpoint(
         request: Request,
         data: AssetCreate,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """Создать актив. Проверка права write на тип актива."""
     await check_asset_permission(db, request, data.asset_type_id, "write")
     return await create_asset(db, data, current_user.employee_id)
 
+
+# Только просмотр (VIEWER [+], остальные [+] кроме INVENTORY_COMMISSION - [x] )
 @router_assets.get(
     "/",
     response_model=PaginatedResponse[AssetResponse],
     summary="Получение списка активов / Get Assets List",
     description=(
             "RU: Возвращает пагинированный список активов с объединением данных из локальной базы данных и системы SAP. "
-            "Поддерживает расширенную фильтрацию по названию, статусу, инвентарному и серийному номерам, сотрудникам, "
-            "центрам затрат (MVZ), датам технического обслуживания и режимам поиска.\n\n"
+            "Поддерживает расширенную фильтрацию. АВТОМАТИЧЕСКИ фильтрует результаты по департаментам, "
+            "на которые у пользователя есть права доступа.\n\n "
             "EN: Returns a paginated list of assets merging data from the local database and the SAP system. "
-            "Supports advanced filtering by name, status, inventory and serial numbers, employees, "
-            "cost centers (MVZ), service dates, and search modes."
+            "Automatically filters results by departments the user has access to."
     )
 )
 async def get_assets(
+        request: Request,  # Добавлено для извлечения токена
+
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(50, ge=1, le=100, description="Размер страницы"),
+        page_size: int = Query(100, ge=1, le=100, description="Размер страницы"),
         name: Optional[str] = Query(None, description="Поиск по названию актива"),
         asset_id: Optional[int] = Query(None, description="Поиск по asset_id (one Local DB)"),
         material_id: Optional[str] = Query(None, description="Поиск по material_id (one SAP)"),
@@ -112,32 +115,45 @@ async def get_assets(
         only_my: Optional[bool] = Query(False, description="Показать только мои активы? (employee_id игнорируется)"),
         search_mode: Literal["ALL", "NULLS", "NOT_NULLS"] = Query("ALL", description="Режим поиска SAP: all, not_nulls, nulls"),
         is_sap: Literal["all", "local", "merge", "sap"] = Query("all", description="Режим отображения активов: all, local, merge, sap"),
-        is_write_off_date: Optional[bool] = Query(False, description="Показать только списанные активы? По умолчанию: False"),
+        is_write_off_date: Literal["ALL", "NULLS", "NOT_NULLS"] = Query("ALL", description="Фильтр по списанным активам: ALL, NULLS = НЕ списанные, NOT_NULLS = списанные"),
 
         # Фильтры по MVZ:
         cost_center_shortname_from: Optional[str] = Query(None, description="Ответственный департамент (short_name)"),
         cost_center_shortname_from_mode: Literal["ALL", "NULLS", "NOT_NULLS"] = Query("ALL"),
         cost_center_code_from: Optional[str] = Query(None, description="Код ответственного департамента"),
         cost_center_code_from_search_mode: Literal["ALL", "NULLS", "NOT_NULLS"] = Query("ALL", description="Режим поиска по cost_center_code_from"),
-
         cost_center_shortname: Optional[str] = Query(None, description="Департамент владельца (short_name)"),
         cost_center_shortname_mode: Literal["ALL", "NULLS", "NOT_NULLS"] = Query("ALL"),
         cost_center_code: Optional[str] = Query(None, description="Код департамента владельца"),
 
         # Фильтр по дате ТО:
         service_period: Optional[str] = Query(None, description="Диапазон дат для next_service (например, '13-10-2026 - 23-10-2026')"),
-
         material_class: Optional[str] = Query(None, description="Фильтр по классу актива"),
 
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
-    if only_my:
-        employee_id = current_user.employee_id
-
-    # Парсим диапазон дат
     next_service_start, next_service_end = parse_service_period_range(service_period)
 
+    # ==============================================================================
+    # БЕЗОПАСНАЯ ФИЛЬТРАЦИЯ ПО ДЕПАРТАМЕНТАМ (COST CENTER)
+    # ==============================================================================
+    # По умолчанию пользователь видит только те активы, на департаменты которых у него есть права
+    # (определяется через иерархию его департамента и таблицу SapDepartment).
+    # Но есть исключение, если пользователь запрашивает только свои активы - то мы снимает ограничение по департаментам
+
+    if only_my:
+        employee_id = current_user.employee_id
+        safe_cost_center_code_from = None
+    else:
+        safe_cost_center_code_from = await resolve_cost_center_filter(
+            db=db,
+            request=request,
+            requested_codes=cost_center_code_from,
+            action="read",
+            current_user=current_user
+        )
 
     result = await get_assets_list_with_sap(
         db=db,
@@ -157,25 +173,20 @@ async def get_assets(
         only_my=only_my,
         is_sap=is_sap,
 
-        # Фильтры по MVZ
+        # Передаем БЕЗОПАСНЫЕ, отфильтрованные по иерархии коды департаментов!
         cost_center_shortname_from=cost_center_shortname_from,
         cost_center_shortname_from_mode=cost_center_shortname_from_mode,
-        cost_center_code_from=cost_center_code_from,
+        cost_center_code_from=safe_cost_center_code_from,
         cost_center_code_from_search_mode=cost_center_code_from_search_mode,
-        
         cost_center_shortname=cost_center_shortname,
         cost_center_shortname_mode=cost_center_shortname_mode,
         cost_center_code=cost_center_code,
 
-        # Фильтр по датам обслуживания
         next_service_start=next_service_start,
         next_service_end=next_service_end,
-
-        # Фильтр по классу актива
         material_class=material_class,
         is_write_off_date=is_write_off_date
     )
-
     return PaginatedResponse(**result)
 
 @router_assets.get(
@@ -206,6 +217,7 @@ async def get_asset(
     
     return obj
 
+# Редактирование (VIEWER [x], ASSET_RESPONSIBLE/ASSETS_MANAGER/ADMIN [+] )
 @router_assets.patch(
     "/{asset_id}",
     response_model=AssetResponse,
@@ -222,7 +234,8 @@ async def update_asset_endpoint(
         asset_id: int,
         data: AssetUpdate,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     # Проверяем существование актива (но не блокируем, если его нет)
     obj = await get_asset_by_id(db, asset_id)
@@ -241,6 +254,7 @@ async def update_asset_endpoint(
 
     return updated
 
+# Удаление (VIEWER [x], ASSET_RESPONSIBLE/ASSETS_MANAGER/ADMIN [+] )
 @router_assets.delete(
     "/{asset_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -256,7 +270,8 @@ async def delete_asset_endpoint(
         request: Request,
         asset_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     obj = await get_asset_by_id(db, asset_id)
     if not obj:
@@ -269,6 +284,7 @@ async def delete_asset_endpoint(
     if not success:
         raise HTTPException(status_code=404, detail="Актив не найден")
 
+# Только просмотр (VIEWER [+], остальные [+] кроме INVENTORY_COMMISSION - [x] )
 @router_assets.get(
     "/{asset_id}/children",
     response_model=List[AssetShortResponse],
@@ -284,7 +300,8 @@ async def get_asset_children_endpoint(
         request: Request,
         asset_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """Получение всех детей актива через parent_id"""
     parent = await get_asset_by_id(db, asset_id)

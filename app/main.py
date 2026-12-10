@@ -44,6 +44,9 @@ from app.routers.assets import (
     router_asset_confirmation       # Подтверждение наличия актива
 )
 
+# Роутер прав по роли пользователя
+from app.routers.permissions.router_permissions import router_permissions
+
 # Роутер инвентаризации
 from app.routers.router_inventorization import router_inventorization
 
@@ -169,41 +172,43 @@ app.add_middleware(LoggingMiddleware)
 app.add_middleware(AuthTokenMiddleware)
 
 # Подключение API Маршрутов
-app.include_router(router_auth, prefix="/api")                  # Роутер авторизации
-app.include_router(router_pc_data, prefix="/api")               # PC DATA
-app.include_router(router_android_data, prefix="/api")          # Android DATA
-app.include_router(router_zup, prefix="/api")                   # 1С ЗУП
+app.include_router(router_auth, prefix="/api")                      # Роутер авторизации
+app.include_router(router_pc_data, prefix="/api")                   # PC DATA
+app.include_router(router_android_data, prefix="/api")              # Android DATA
+app.include_router(router_zup, prefix="/api")                       # 1С ЗУП
 
-app.include_router(router_audit, prefix="/api")                 # Просмотр аудита
+app.include_router(router_audit, prefix="/api")                     # Просмотр аудита
 
-app.include_router(router_locations, prefix="/api")             # Location
-app.include_router(router_companies, prefix="/api")             # Companies
-app.include_router(router_vendor_classes, prefix="/api")        # Vendor Classes
-app.include_router(router_vendors, prefix="/api")               # Vendors
+app.include_router(router_locations, prefix="/api")                 # Location
+app.include_router(router_companies, prefix="/api")                 # Companies
+app.include_router(router_vendor_classes, prefix="/api")            # Vendor Classes
+app.include_router(router_vendors, prefix="/api")                   # Vendors
 
-app.include_router(router_asset_status, prefix="/api")          # Asset Types
-app.include_router(router_asset_types, prefix="/api")           # Asset Types
-app.include_router(router_asset_models, prefix="/api")          # Asset Models
-app.include_router(router_asset_assignments, prefix="/api")     # Asset Assignment
-app.include_router(router_assets, prefix="/api")                # Assets
-app.include_router(router_asset_transfer, prefix="/api")        # Роутер передачи актива
-app.include_router(router_asset_positions, prefix="/api")       # Роутер позиций активов
-app.include_router(router_asset_history, prefix="/api")         # История активов
-app.include_router(router_asset_write_off, prefix="/api")       # Списание активов
-app.include_router(router_asset_confirmation, prefix="/api")    # Роутер подтверждения наличия
+app.include_router(router_asset_status, prefix="/api")              # Asset Types
+app.include_router(router_asset_types, prefix="/api")               # Asset Types
+app.include_router(router_asset_models, prefix="/api")              # Asset Models
+app.include_router(router_asset_assignments, prefix="/api")         # Asset Assignment
+app.include_router(router_assets, prefix="/api")                    # Assets
+app.include_router(router_asset_transfer, prefix="/api")            # Роутер передачи актива
+app.include_router(router_asset_positions, prefix="/api")           # Роутер позиций активов
+app.include_router(router_asset_history, prefix="/api")             # История активов
+app.include_router(router_asset_write_off, prefix="/api")           # Списание активов
+app.include_router(router_asset_confirmation, prefix="/api")        # Роутер подтверждения наличия
 
-app.include_router(router_inventorization, prefix="/api")       # Инвентаризация активов
-app.include_router(router_from_sap, prefix="/api")              # Импорт активов из SAP
-app.include_router(router_excel_import, prefix="/api")          # Импорт активов из Excel
+app.include_router(router_permissions, prefix="/api")   # Роутер прав по роли пользователя
 
-app.include_router(router_analytics, prefix="/api")             # Аналитика
+app.include_router(router_inventorization, prefix="/api")           # Инвентаризация активов
+app.include_router(router_from_sap, prefix="/api")                  # Импорт активов из SAP
+app.include_router(router_excel_import, prefix="/api")              # Импорт активов из Excel
+
+app.include_router(router_analytics, prefix="/api")                 # Аналитика
 
 # Карта активов
-app.include_router(router_workshop, prefix="/api")              # Схема цехов для карты
-app.include_router(router_map, prefix="/api")                   # Роутер html-карты
+app.include_router(router_workshop, prefix="/api")                  # Схема цехов для карты
+app.include_router(router_map, prefix="/api")                       # Роутер html-карты
 
 # Уведомления
-app.include_router(router_notifications, prefix="/api")         # Роутер уведомлений
+app.include_router(router_notifications, prefix="/api")             # Роутер уведомлений
 
 
 router_root = APIRouter(tags=["/"])

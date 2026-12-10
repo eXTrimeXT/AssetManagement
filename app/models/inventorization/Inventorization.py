@@ -10,11 +10,13 @@ class InventorizationStatus:
     PENDING = "pending"
     IN_PROGRESS = "in_progress"
     COMPLETED = "completed"
+    ERROR = "error"
 
     RU_LABELS = {
         PENDING: "В ожидании",
         IN_PROGRESS: "В работе",
         COMPLETED: "Завершено",
+        ERROR: "Ошибка",
     }
 
     @classmethod
@@ -23,23 +25,32 @@ class InventorizationStatus:
 
 class InventorizationSession(Base):
     __tablename__ = "inventorization_sessions"
+
     session_id = Column(Integer, primary_key=True, index=True)
     asset_type_id = Column(Integer, ForeignKey("asset_types.asset_type_id"), nullable=True)
-    department_codes = Column(String(500), nullable=True)
-    asset_type_name = Column(String(500), nullable=True)
-    asset_type_en_name = Column(String(500), nullable=True)
-    status = Column(String(50), default=InventorizationStatus.PENDING)          # по умолчанию в ожидании
+    department_codes = Column(String(), nullable=True)
 
-    created_at = Column(DateTime(timezone=True), server_default=func.now())     # Дата и время создания заявки*
-    start_date = Column(DateTime(timezone=True), nullable=True)                 # Дата и время начала ивентаризации
-    end_date = Column(DateTime(timezone=True), nullable=True)                   # Дата и время завершения инвентаризации
+    # === НОВЫЕ ОТДЕЛЬНЫЕ СТОЛБЦЫ ===
+    department_name = Column(String(), nullable=True)           # Название департамента
+    department_shortname = Column(String(), nullable=True)      # Аббревиатура департамента
+    material_class_name = Column(String(), nullable=True)       # Название класса материалов
+    material_class_code = Column(String(), nullable=True)       # Код класса материалов
+    asset_type_display_name = Column(String(), nullable=True)   # Отображаемое имя типа актива
+    subject_to_inventory = Column(Boolean, default=False)       # Входят ли активы в инвентаризационную опись ?
 
-    created_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True) # Кто создал
+    # Старое поле (оставляем для обратной совместимости)
+    asset_type_name = Column(String(), nullable=True)
+    asset_type_en_name = Column(String(), nullable=True)
+
+    status = Column(String(50), default=InventorizationStatus.PENDING)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    start_date = Column(DateTime(timezone=True), nullable=True)
+    end_date = Column(DateTime(timezone=True), nullable=True)
+    created_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True)
+    created_by_role = Column(String(), nullable=True)  # роль создателя сессии
 
     items = relationship("InventorizationItem", back_populates="session", cascade="all, delete-orphan")
     asset_type = relationship("AssetType", foreign_keys=[asset_type_id])
-
-    # ДОБАВЛЯЕМ СВЯЗЬ с таблицей сотрудников (lazy="selectin" предотвращает N+1 запросы)
     creator = relationship("Employee", foreign_keys=[created_by], lazy="selectin")
 
     @property
@@ -71,6 +82,7 @@ class InventorizationItem(Base):
     quantity_fact = Column(Integer, nullable=True, default=None)    # Фактическое количество (указывается при проверке)
 
     checked_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True) # Кто сверил
+    note = Column(String(500), nullable=True)                       # примечение
 
     session = relationship("InventorizationSession", back_populates="items")
 

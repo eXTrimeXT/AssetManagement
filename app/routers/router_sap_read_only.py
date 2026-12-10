@@ -35,6 +35,7 @@ async def get_sap_departments_endpoint(
         limit: int = Query(default=1000, description="Лимит записей"),
         offset: int = Query(default=0, description="Смещение (offset)"),
         department: Optional[str] = Query(None, description="Аббревиатура департамента"),
+        parent_department: Optional[str] = Query(None, description="Аббревиатура родительского департамента"),
         department_name_like: Optional[str] = Query(None, description="Поиск по названию департамента"),
         current_user=Depends(require_authorized_user)
 ):
@@ -45,7 +46,8 @@ async def get_sap_departments_endpoint(
         limit=limit,
         offset=offset,
         department=department,
-        department_name_like=department_name_like
+        department_name_like=department_name_like,
+        parent_department=parent_department
     )
 
 

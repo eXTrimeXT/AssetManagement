@@ -27,6 +27,44 @@ SAP_API_URL = os.getenv("SAP_API_URL", "http://10.168.143.7:8123/sap/") # defaul
 
 
 # ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+def clean_material_id(value: Any) -> Optional[str]:
+    """
+    Нормализует material_id (номер основного средства из SAP).
+
+    Правила:
+    - None / NaN / пусто / 'nan' → None
+    - Убираем кавычки, пробелы
+    - Если оканчивается на '.0' (артефакт Excel) — отрезаем
+    - Оставляем только цифры
+    - Длина ДОЛЖНА быть 12:
+        * len == 12 → как есть
+        * len == 11 → добавляем '0' в начало
+        * len < 11 или len > 12 → None (невалидно, пропускаем)
+    """
+    if value is None or (isinstance(value, float) and pd.isna(value)):
+        return None
+
+    val = str(value).strip().strip("'").strip('"')
+    if not val or val.lower() in ("nan", "na", "n/a", "none"):
+        return None
+
+    # Артефакт Excel: "10000003008.0"
+    if val.endswith(".0"):
+        val = val[:-2]
+
+    # Оставляем только цифры
+    digits = re.sub(r"\D", "", val)
+    if not digits:
+        return None
+
+    if len(digits) == 12:
+        return digits
+    if len(digits) == 11:
+        return "0" + digits
+
+    # len < 11 или len > 12 — невалидно
+    return None
+
 def clean_inventory_id(value: Any) -> Optional[str]:
     if pd.isna(value) or value is None:
         return None
@@ -104,10 +142,12 @@ def serialize_for_json(obj: Any) -> Any:
         return [serialize_for_json(v) for v in obj]
     return obj
 
-async def find_asset_in_sap(inventory_id: Optional[str], serial_number: Optional[str]) -> Optional[Dict[str, Any]]:
+async def find_asset_in_sap(inventory_id: Optional[str], serial_number: Optional[str], material_id: Optional[str]) -> Optional[Dict[str, Any]]:
     search_combinations = []
-    if inventory_id and serial_number:
-        search_combinations.append({"inventory_number": inventory_id, "serial_number": serial_number})
+    # === 1. Приоритет: material_id (самый надёжный) ===
+    if material_id:
+        search_combinations.append({"material_id": material_id})
+    elif inventory_id and serial_number:
         search_combinations.append({"inventory_number": inventory_id})
         search_combinations.append({"serial_number": serial_number})
     elif inventory_id:
@@ -214,7 +254,10 @@ async def preview_excel_row(
         priority: Optional[str]
 ) -> Dict[str, Any]:
     name = normalize(excel_row.get("name"))
+    mat_id = clean_material_id(excel_row.get("material_id"))
     inv_id = clean_inventory_id(excel_row.get("inventory_id"))
+    if len(inv_id) == 11:
+        inv_id = f"0{inv_id}"
     sn = normalize(excel_row.get("serial_number"))
 
     comment = parse_text(excel_row.get("comment"))
@@ -229,14 +272,20 @@ async def preview_excel_row(
             "excel_row_index": row_index,
             "status": "skipped",
             "reason": "Нет корректного inventory_id и serial_number",
+            "material_id": mat_id,
             "name": name,
             "inventory_id": inv_id,
             "serial_number": sn
         }
 
     conditions = []
-    if inv_id is not None: conditions.append(Asset.inventory_id == inv_id)
-    if sn is not None: conditions.append(Asset.serial_number == sn)
+    if mat_id is not None:
+        conditions.append(Asset.material_id == mat_id)
+    if inv_id is not None:
+        # conditions.append(Asset.inventory_id == inv_id)
+        conditions.append(Asset.inventory_id.ilike(f"%{inv_id}"))
+    if sn is not None:
+        conditions.append(Asset.serial_number == sn)
 
     if conditions:
         stmt = select(Asset).where(or_(*conditions))
@@ -296,7 +345,7 @@ async def preview_excel_row(
                 "users": employees
             }
 
-    sap_asset = await find_asset_in_sap(inv_id, sn)
+    sap_asset = await find_asset_in_sap(inv_id, sn, mat_id)
     if sap_asset:
         sap_employee_id = sap_asset.get("employee_id")
         formatted_emp_id = str(sap_employee_id).strip().zfill(10) if sap_employee_id else None
@@ -456,10 +505,16 @@ async def process_excel_import_job(
 
             df = pd.read_excel(file_path, dtype=str)
             column_mapping_rules = {
-                "инвентарный номер": "inventory_id", "Комментарий": "comment",
-                "тип и модель пк": "name", "название": "name", "серийный номер": "serial_number",
-                "дата выдачи": "date_issue", "дата покупки": "date_purchasing",
-                "дата обслуживания": "next_service", "период обслуживания": "service_period",
+                "номер основного средства": "material_id",
+                "инвентарный номер": "inventory_id",
+                "Комментарий": "comment",
+                "тип и модель пк": "name",
+                "название": "name",
+                "серийный номер": "serial_number",
+                "дата выдачи": "date_issue",
+                "дата покупки": "date_purchasing",
+                "дата обслуживания": "next_service",
+                "период обслуживания": "service_period",
                 "период проверки": "check_period",
             }
             new_columns = {}

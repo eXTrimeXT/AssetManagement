@@ -18,7 +18,7 @@ from app.schemas.assets.AssetAssignmentSchemas import (
     AssetAssignmentResponse
 )
 from app.services.auth.auth_service import require_authorized_user
-from app.services.auth.permission_checker import check_asset_permission, check_permission
+from app.services.auth.permission_checker import check_asset_permission, check_permission, Capability, require_capability
 from app.schemas.assets.AssetSchemas import AssetResponse
 from app.schemas.pc_data.PcDataSchemas import PCDataResponse
 
@@ -44,7 +44,8 @@ async def endpoint_assign_asset_to_employee(
         data: AssetAssignmentCreate,
         request: Request,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """
     Назначить актив сотруднику.
@@ -78,7 +79,8 @@ async def endpoint_get_all_assignments(
         employee_id: Optional[str] = Query(None, description="Фильтр по табельному номеру"),
         active_only: bool = Query(False, description="Только активные привязки"),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """Получить привязки с фильтрацией по asset_id и/или employee_id."""
     if asset_id is not None:
@@ -103,7 +105,8 @@ async def endpoint_get_asset_assignments(
         asset_id: int,
         active_only: bool = Query(False, description="Только активные привязки"),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """Получить все привязки конкретного актива."""
     return await get_assignments_by_asset(db, asset_id, active_only)
@@ -124,7 +127,8 @@ async def endpoint_get_employee_assignments(
         employee_id: str,
         active_only: bool = Query(False, description="Только активные привязки"),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """Получить все привязки конкретного сотрудника."""
     return await get_assignments_by_employee(db, employee_id, active_only)
@@ -147,7 +151,8 @@ async def endpoint_close_assignment_endpoint(
         assignment_id: int,
         request: Request,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """Закрыть активную привязку (установить end_date = сегодня) и отправить уведомление админу"""
     assignment = await get_assignment_by_id(db, assignment_id)
@@ -184,7 +189,8 @@ async def endpoint_decline_assignment(
         asset_id: int,
         request: Request,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """
     Сотрудник отказывается от привязанного к нему актива.
@@ -227,7 +233,8 @@ async def endpoint_delete_assignment_endpoint(
         assignment_id: int,
         request: Request,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     """Удалить привязку (только неактивные)."""
     assignment = await get_assignment_by_id(db, assignment_id)
@@ -298,7 +305,8 @@ async def endpoint_endpoint_get_my_pc(
 )
 async def endpoint_get_my_active_assets(
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     """Получить все текущие (активные) активы авторизованного сотрудника."""
     return await get_active_assets_by_employee(db, current_user.employee_id)

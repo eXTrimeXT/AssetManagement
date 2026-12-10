@@ -1,10 +1,12 @@
 import logging
+from datetime import datetime
+from typing import Optional
+
 from sqlalchemy import update, select, func, distinct
 from app.database.connection import async_session
-from app.models.inventorization.Inventorization import InventorizationSession, InventorizationStatus, \
-    InventorizationItem
 from app.database.crud_notifications import notify_inventory_started
 from app.models.assets.AssetAssignment import AssetAssignment
+from app.models.inventorization.Inventorization import InventorizationSession, InventorizationStatus, InventorizationItem
 
 logger = logging.getLogger(__name__)
 
@@ -136,3 +138,193 @@ async def complete_inventory_session_job(session_id: int):
             logger.info(f"[INVENTORY SCHEDULER] Сессия {session_id} автоматически переведена в статус COMPLETED")
     except Exception as e:
         logger.error(f"[INVENTORY SCHEDULER] Ошибка при завершении сессии {session_id}: {e}", exc_info=True)
+
+
+# def calculate_total_sessions(
+#         asset_type_ids: Optional[list],
+#         department_codes: Optional[list],
+#         material_classes: Optional[list],
+# ) -> int:
+#     """Вычисляет общее количество сессий, которые будут созданы (декартово произведение)."""
+#     depts = department_codes if department_codes else [None]
+#     classes = material_classes if material_classes else []
+#     types = asset_type_ids if asset_type_ids else []
+#
+#     total = 0
+#     for _ in depts:
+#         if classes and types:
+#             total += len(classes) * len(types)
+#         else:
+#             total += len(classes) + len(types) if (classes or types) else 1
+#     return total
+
+
+def calculate_total_sessions(
+        asset_type_ids: Optional[list],
+        department_codes: Optional[list],
+        material_classes: Optional[list],
+) -> int:
+    """
+    Вычисляет общее количество сессий.
+    Логика: одна сессия на каждый департамент (классы и типы объединяются в сессию).
+    Если департаменты не указаны — одна общая сессия.
+    """
+    depts = department_codes if department_codes else [None]
+    return len(depts)
+
+async def create_inventory_sessions_job(
+        task_id: str,
+        asset_type_ids: list = None,
+        department_codes: list = None,
+        material_classes: list = None,
+        creator_employee_id: str = None,
+        creator_role: str = None,
+        start_date: datetime = None,
+        end_date: datetime = None,
+        subject_to_inventory: bool = False
+):
+    """
+    Фоновая задача для создания сессий инвентаризации.
+    Обновляет статус задачи в БД по мере выполнения.
+    """
+    from app.database.inventorization.crud_inventory_creation_task import update_task_status
+    from app.database.inventorization.crud_inventorization import create_inventory_sessions
+
+    logger.info(
+        f"[INVENTORY BACKGROUND] Запуск фонового создания сессий. "
+        f"task_id={task_id}, creator={creator_employee_id}, role={creator_role}"
+    )
+
+    try:
+        # Обновляем статус на processing
+        async with async_session() as db:
+            await update_task_status(db=db, task_id=task_id, status=InventorizationStatus.IN_PROGRESS)
+
+        # Выполняем создание сессий
+        async with async_session() as db:
+            result = await create_inventory_sessions(
+                db=db,
+                asset_type_ids=asset_type_ids,
+                department_codes=department_codes,
+                material_classes=material_classes,
+                creator_employee_id=creator_employee_id,
+                creator_role=creator_role,
+                start_date=start_date,
+                end_date=end_date,
+                task_id=task_id,
+                subject_to_inventory=subject_to_inventory
+            )
+            # Собираем ID созданных сессий
+            created_session_ids = [s.session_id for s in result if s and s.session_id]
+
+            # Обновляем статус на completed
+            await update_task_status(
+                db=db,
+                task_id=task_id,
+                status=InventorizationStatus.COMPLETED,
+                created_session_ids=created_session_ids,
+            )
+
+            if result:
+                logger.info(
+                    f"[INVENTORY BACKGROUND] Успешно создано {len(result)} сессий "
+                    f"пользователем {creator_employee_id} (роль: {creator_role})"
+                )
+            else:
+                logger.warning(
+                    f"[INVENTORY BACKGROUND] Не удалось создать ни одной сессии "
+                    f"(creator={creator_employee_id})"
+                )
+
+    except Exception as e:
+        logger.error(
+            f"[INVENTORY BACKGROUND] Критическая ошибка при создании сессий: {e}",
+            exc_info=True
+        )
+        try:
+            async with async_session() as db:
+                await update_task_status(
+                    db=db,
+                    task_id=task_id,
+                    status=InventorizationStatus.ERROR,
+                    error_message=str(e),
+                )
+        except Exception as update_err:
+            logger.error(f"[INVENTORY BACKGROUND] Не удалось обновить статус задачи: {update_err}")
+
+async def import_inventory_from_excel_job(
+        task_id: str,
+        file_path: str,
+        creator_employee_id: str,
+        start_date: Optional[datetime] = None,
+        end_date: Optional[datetime] = None,
+        subject_to_inventory: bool = True,
+        sheet_names: Optional[list] = None,
+):
+    """
+    Фоновая задача импорта сессий инвентаризации из Excel.
+    Обновляет статус задачи в БД (InventoryCreationTask) по мере выполнения.
+    """
+    import os
+    from app.database.inventorization.crud_inventory_creation_task import update_task_status
+    from app.database.inventorization.crud_inventorization import import_inventory_from_excel
+
+    logger.info(
+        f"[EXCEL IMPORT JOB] Старт. task_id={task_id}, file={file_path}"
+    )
+
+    try:
+        # Статус → in_progress
+        async with async_session() as db:
+            await update_task_status(
+                db=db, task_id=task_id, status=InventorizationStatus.IN_PROGRESS
+            )
+
+        # Импорт
+        async with async_session() as db:
+            result = await import_inventory_from_excel(
+                db=db,
+                file_path=file_path,
+                creator_employee_id=creator_employee_id,
+                task_id=task_id,
+                start_date=start_date,
+                end_date=end_date,
+                subject_to_inventory=subject_to_inventory,
+                sheet_names_filter=sheet_names,
+            )
+            created_session_ids = [s.session_id for s in result if s and s.session_id]
+
+            await update_task_status(
+                db=db,
+                task_id=task_id,
+                status=InventorizationStatus.COMPLETED,
+                created_session_ids=created_session_ids,
+            )
+
+        logger.info(
+            f"[EXCEL IMPORT JOB] Завершено. Создано сессий: {len(created_session_ids)}"
+        )
+
+    except Exception as e:
+        logger.error(
+            f"[EXCEL IMPORT JOB] Ошибка: {e}", exc_info=True
+        )
+        try:
+            async with async_session() as db:
+                await update_task_status(
+                    db=db,
+                    task_id=task_id,
+                    status=InventorizationStatus.ERROR,
+                    error_message=str(e),
+                )
+        except Exception as update_err:
+            logger.error(f"[EXCEL IMPORT JOB] Не удалось обновить статус: {update_err}")
+
+    finally:
+        # Удаляем временный файл
+        try:
+            if os.path.exists(file_path):
+                os.remove(file_path)
+                logger.debug(f"[EXCEL IMPORT JOB] Временный файл удалён: {file_path}")
+        except Exception as e:
+            logger.warning(f"[EXCEL IMPORT JOB] Не удалось удалить файл: {e}")

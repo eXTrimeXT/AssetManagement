@@ -130,7 +130,7 @@ async def get_write_offs_list(
         status: Optional[str] = None,
         asset_id: Optional[int] = None,
         page: int = 1,
-        page_size: int = 50,
+        page_size: int = 100,
 ) -> Tuple[Sequence[AssetWriteOff], int]:
     """Получить список заявок с фильтрами."""
     filters = []

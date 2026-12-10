@@ -11,6 +11,7 @@ from app.database.assets.crud_asset_status import (
 )
 from app.schemas.assets.AssetStatusSchemas import AssetStatusCreate, AssetStatusUpdate, AssetStatusResponse
 from app.services.auth.auth_service import require_authorized_user
+from app.services.auth.permission_checker import require_capability, Capability
 
 router_asset_status = APIRouter(prefix="/asset-status", tags=["Asset Status"])
 
@@ -47,7 +48,8 @@ async def read_statuses(
         skip: int = 0,
         limit: int = 100,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_ASSETS))
 ):
     return await get_asset_statuses(db, skip=skip, limit=limit)
 
@@ -91,7 +93,8 @@ async def update_status(
         status_id: int,
         status_data: AssetStatusUpdate,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     db_status = await update_asset_status(db, status_id, status_data)
     if not db_status:
@@ -114,7 +117,8 @@ async def update_status(
 async def delete_status(
         status_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
     db_status = await delete_asset_status(db, status_id)
     if not db_status:

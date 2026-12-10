@@ -378,6 +378,7 @@ async def get_sap_departments(
         offset: int = 0,
         department: Optional[str] = None,
         department_name_like: Optional[str] = None,
+        parent_department: Optional[str] = None
 ) -> dict:
     sap_url = f"{SAP_API_URL}mvz"
     params = {"limit": limit, "offset": offset}
@@ -385,6 +386,8 @@ async def get_sap_departments(
         params["department"] = department
     if department_name_like:
         params["department_name_like"] = department_name_like
+    if parent_department:
+        params["parent_department"] = parent_department
 
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
@@ -458,7 +461,8 @@ async def sync_sap_departments(db: AsyncSession) -> dict:
                     {
                         "department_code": str(item.get("department_code", "")).strip(),
                         "department_name": item.get("department_name"),
-                        "department_shortname": item.get("department_shortname"),
+                        "department_shortname": item.get("department"),
+                        "parent_department": item.get("parent_department"),
                     }
                     for item in data
                 ]

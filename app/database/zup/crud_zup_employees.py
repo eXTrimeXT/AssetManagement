@@ -243,7 +243,7 @@ def _apply_name_search(query, search_name: str):
 async def get_employees_list(
         db: AsyncSession,
         page: int = 1,
-        page_size: int = 50,
+        page_size: int = 100,
         employee_id: Optional[str] = None,
         search_name: Optional[str] = None,
         is_active: Optional[bool] = None,

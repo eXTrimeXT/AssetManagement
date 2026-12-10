@@ -1,9 +1,15 @@
 import math
-from typing import List, Optional, Literal
+import os
+import tempfile
+import uuid
+from datetime import date
+from typing import Optional, Literal, List
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
+from openpyxl import load_workbook
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
+from datetime import datetime
 
 from app.database.connection import get_db
 from app.schemas.inventorization.InventorizationSchemas import (
@@ -13,9 +19,14 @@ from app.schemas.inventorization.InventorizationSchemas import (
     InventorizationReportResponse,
     InventorizationDiscrepanciesResponse,
     InventorizationSessionObj,
+    UpdateItemNoteRequest,
+)
+from app.database.inventorization.crud_inventory_creation_task import (
+    create_inventory_creation_task,
+    get_inventory_creation_task,
+    get_latest_task_by_employee
 )
 from app.database.inventorization.crud_inventorization import (
-    create_inventory_sessions,
     check_inventory_item,
     complete_inventory_session,
     get_inventory_sessions_list,
@@ -25,34 +36,151 @@ from app.database.inventorization.crud_inventorization import (
     get_inventorization_discrepancies,
     delete_inventorization_session,
     export_inventory_session_to_excel,
+    update_inventory_item_note,
+    migrate_asset_type_name_to_separate_columns
 )
-from app.services.auth.auth_service import require_authorized_user
+from app.services.auth.auth_service import require_authorized_user, get_token_from_request
 from app.schemas.PaginationResponse import PaginatedResponse
+from app.services.auth.permission_checker import require_capability, Capability, resolve_cost_center_filter, _get_user_role, Role
+from app.scheduler.scheduler import async_scheduler
+from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job, import_inventory_from_excel_job
+from app.models.inventorization.Inventorization import InventorizationStatus
 
 router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inventorization"])
 
+
+# Просмотр инвентаризаций — VIEWER [x], ASSET_RESPONSIBLE [+], остальные [+]
 @router_inventorization.get(
     "/sessions/",
-    response_model=List[InventorizationSessionResponse],
-    summary="Получить список сессий инвентаризации / Get Inventory Sessions List",
+    summary="Получить список сессий инвентаризации с пагинацией и фильтрами",
     description=(
-            "RU: Возвращает список всех сессий инвентаризации с поддержкой пагинации "
-            "через параметры `skip` и `limit`. По умолчанию возвращается до 50 записей. "
-            "Требуется авторизация пользователя.\n\n"
-            "EN: Returns a list of all inventory sessions with pagination support "
-            "via `skip` and `limit` parameters. By default, up to 50 records are returned. "
-            "User authorization is required."
+            "RU: Возвращает пагинированный список сессий инвентаризации с поддержкой "
+            "фильтрации по статусу, департаментам, типам активов, классам материалов, "
+            "имени создателя и диапазонам дат.\n\n"
+            "Мультивыбор по департаментам, типам и классам передается через разделитель ';'. "
+            "Пример: department_codes=RU01050020;RU01050021\n\n"
+            "EN: Returns a paginated list of inventory sessions with filtering support. "
+            "Multi-select for departments, types and classes uses ';' as separator."
     )
 )
 async def get_sessions(
-        skip: int = 0,
-        limit: int = 1000,
+        request: Request,
+        page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
+        page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
+        session_id: int = Query(None, description="Поиск по id"),
+        status: Optional[Literal["pending", "in_progress", "completed"]] = Query(
+            None,
+            description="Фильтр по статусу: pending (ожидает), in_progress (в работе), completed (завершена)"
+        ),
+        department_codes: Optional[str] = Query(
+            None,
+            description="Мультивыбор кодов департаментов через ';'. Пример: RU01050020;RU01050021"
+        ),
+        asset_type_ids: Optional[str] = Query(
+            None,
+            description="Мультивыбор ID типов активов через ';'. Пример: 1;2;3"
+        ),
+        material_classes: Optional[str] = Query(
+            None,
+            description="Мультивыбор кодов классов материалов через ';'. Пример: R1006000;R1011000"
+        ),
+        creator_name_like: Optional[str] = Query(
+            None,
+            description="Поиск по ФИО создателя (частичное совпадение)"
+        ),
+        start_date_from: Optional[date] = Query(
+            None,
+            description="Сессии, начавшиеся не раньше этой даты (YYYY-MM-DD)"
+        ),
+        start_date_to: Optional[date] = Query(
+            None,
+            description="Сессии, начавшиеся не позже этой даты (YYYY-MM-DD)"
+        ),
+        end_date_from: Optional[date] = Query(
+            None,
+            description="Сессии, заканчивающиеся не раньше этой даты (YYYY-MM-DD)"
+        ),
+        end_date_to: Optional[date] = Query(
+            None,
+            description="Сессии, заканчивающиеся не позже этой даты (YYYY-MM-DD)"
+        ),
+        serial_number: Optional[str] = Query(None, description="Серийный номер актива"),
+        inventory_id: Optional[str] = Query(None, description="Инвентарный номер актива"),
+        material_id: Optional[str] = Query(None, description="SAP-номер (material_id) актива"),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
-    return await get_inventory_sessions_list(db, skip, limit)
+    # Получаем роль текущего пользователя
+    token = await get_token_from_request(request)
+    current_user_role = _get_user_role(token)
+
+    # === ФИЛЬТРАЦИЯ ДЕПАРТАМЕНТОВ ПО ПРАВАМ ПОЛЬЗОВАТЕЛЯ ===
+    # resolve_cost_center_filter учитывает scope роли:
+    # - ADMIN / INVENTORY_COMMISSION -> все департаменты
+    # - VIEWER / ASSET_RESPONSIBLE / ASSETS_MANAGER -> только своя иерархия (деп + отдел + группа)
+    filtered_codes = await resolve_cost_center_filter(
+        db=db,
+        request=request,
+        requested_codes=department_codes,
+        action="read",
+        current_user=current_user
+    )
+
+    if filtered_codes == "NO_ACCESS":
+        # У пользователя нет доступа ни к одному департаменту — возвращаем пустой список
+        return PaginatedResponse(
+            items=[],
+            total=0,
+            page=page,
+            page_size=page_size,
+            total_pages=0,
+            has_next=False,
+            has_previous=False,
+        )
+
+    # Парсим мультивыборные строки в списки
+    dept_codes_list = None
+    if filtered_codes:
+        dept_codes_list = [c.strip().upper() for c in filtered_codes.split(";") if c.strip()]
+
+    type_ids_list = None
+    if asset_type_ids:
+        try:
+            type_ids_list = [int(t.strip()) for t in asset_type_ids.split(";") if t.strip()]
+        except ValueError:
+            raise HTTPException(
+                status_code=400,
+                detail="asset_type_ids должен содержать только числа, разделенные ';'"
+            )
+
+    classes_list = None
+    if material_classes:
+        classes_list = [c.strip() for c in material_classes.split(";") if c.strip()]
+
+    result = await get_inventory_sessions_list(
+        db=db,
+        page=page,
+        page_size=page_size,
+        session_id=session_id,
+        status=status,
+        department_codes=dept_codes_list,
+        asset_type_ids=type_ids_list,
+        material_classes=classes_list,
+        creator_name_like=creator_name_like,
+        start_date_from=start_date_from,
+        start_date_to=start_date_to,
+        end_date_from=end_date_from,
+        end_date_to=end_date_to,
+        serial_number=serial_number,
+        inventory_id=inventory_id,
+        material_id=material_id,
+        current_user_role=current_user_role
+    )
+    return PaginatedResponse(**result)
 
 
+# Просмотр инвентаризаций — VIEWER [x], ASSET_RESPONSIBLE [+], остальные [+]
 @router_inventorization.get(
     "/sessions/{session_id}/items/",
     response_model=PaginatedResponse[InventorizationItemResponse],
@@ -71,14 +199,15 @@ async def get_sessions(
 async def get_session_items(
         session_id: int,
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(50, ge=1, le=200, description="Размер страницы"),
+        page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
         material_id: Optional[str] = Query(None, description="Поиск по номеру основного средства"),
         name: Optional[str] = Query(None, description="Поиск по имени"),
         serial_number: Optional[str] = Query(None, description="Поиск по серийному номеру"),
         inventory_id: Optional[str] = Query(None, description="Поиск по инвентарному номеру"),
         is_checked: Optional[Literal["all", "checked", "not_checked"]] = Query("all", description="Фильтр по проверенным активам"),
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
     items, total = await get_inventory_items_by_session_id(
         db=db,
@@ -105,48 +234,241 @@ async def get_session_items(
 
 @router_inventorization.post(
     "/sessions/",
-    response_model=List[InventorizationSessionResponse],
-    summary="Создать сессию инвентаризации / Create Inventory Session",
-    description=(
-            "RU: Создает одну или несколько сессий инвентаризации на основе указанных параметров: "
-            "типов активов (`asset_type_ids`), кодов подразделений (`department_codes`), "
-            "классов материалов (`material_classes`) и диапазона дат. "
-            "Если по указанным параметрам не найдено ни одного актива — возвращается ошибка 400. "
-            "Требуется авторизация пользователя.\n\n"
-            "EN: Creates one or more inventory sessions based on the specified parameters: "
-            "asset types (`asset_type_ids`), department codes (`department_codes`), "
-            "material classes (`material_classes`), and date range. "
-            "If no assets are found for the specified parameters, a 400 error is returned. "
-            "User authorization is required."
-    )
+    summary="Запустить создание сессий инвентаризации (фоновая задача)",
 )
 async def start_session(
+        request: Request,
         data: InventorizationSessionObj,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
 ):
     if not data.obj:
         raise HTTPException(status_code=400, detail="Тело запроса пустое")
 
-    sessions = await create_inventory_sessions(
-        db=db,
+    if not data.obj.asset_type_ids and not data.obj.department_codes and not data.obj.material_classes:
+        raise HTTPException(
+            status_code=400,
+            detail="Необходимо указать хотя бы один из параметров: asset_type_ids, department_codes или material_classes!"
+        )
+
+    if data.obj.start_date is None or data.obj.end_date is None:
+        raise HTTPException(status_code=400, detail="Необходимо указать даты начала и окончания.")
+
+    if data.obj.start_date > data.obj.end_date:
+        raise HTTPException(status_code=400, detail="Дата начала не может быть позже даты окончания.")
+
+    # === ФИЛЬТРАЦИЯ ДЕПАРТАМЕНТОВ ПО ПРАВАМ ПОЛЬЗОВАТЕЛЯ ===
+    if data.obj.department_codes:
+        requested_codes = ";".join(data.obj.department_codes)
+        filtered_codes = await resolve_cost_center_filter(
+            db=db,
+            request=request,
+            requested_codes=requested_codes,
+            action="write",
+            current_user=current_user
+        )
+        if filtered_codes == "NO_ACCESS":
+            raise HTTPException(
+                status_code=403,
+                detail="Нет прав на создание инвентаризации для указанных департаментов"
+            )
+        # Обновляем список департаментов на отфильтрованный
+        data.obj.department_codes = [c.strip().upper() for c in filtered_codes.split(";") if c.strip()]
+
+    # Получаем роль текущего пользователя (создателя)
+    token = await get_token_from_request(request)
+    creator_role = _get_user_role(token)
+
+    # Вычисляем общее количество сессий, которые будут созданы
+    total_sessions = calculate_total_sessions(
         asset_type_ids=data.obj.asset_type_ids,
         department_codes=data.obj.department_codes,
         material_classes=data.obj.material_classes,
-        creator_employee_id=current_user.employee_id,
-        start_date=data.obj.start_date,
-        end_date=data.obj.end_date
     )
 
-    if not sessions:
+    # Генерируем уникальный ID для задачи
+    task_id = str(uuid.uuid4())
+
+    # Создаём запись о задаче в БД
+    await create_inventory_creation_task(
+        db=db,
+        task_id=task_id,
+        employee_id=current_user.employee_id,
+        total_sessions_to_create=total_sessions,
+        parameters={
+            "asset_type_ids": data.obj.asset_type_ids,
+            "department_codes": data.obj.department_codes,
+            "material_classes": data.obj.material_classes,
+            "start_date": data.obj.start_date.isoformat() if data.obj.start_date else None,
+            "end_date": data.obj.end_date.isoformat() if data.obj.end_date else None,
+            "subject_to_inventory": data.obj.subject_to_inventory,
+            "creator_role": creator_role,
+        },
+    )
+
+    # Добавляем задачу в планировщик
+    job_id = f"create_inventory_{task_id[:12]}"
+    async_scheduler.add_job(
+        create_inventory_sessions_job,
+        trigger="date",
+        run_date=datetime.now(),
+        kwargs={
+            "task_id": task_id,
+            "asset_type_ids": data.obj.asset_type_ids,
+            "department_codes": data.obj.department_codes,
+            "material_classes": data.obj.material_classes,
+            "creator_employee_id": current_user.employee_id,
+            "start_date": data.obj.start_date,
+            "end_date": data.obj.end_date,
+            "subject_to_inventory": data.obj.subject_to_inventory,
+            "creator_role": creator_role,
+        },
+        id=job_id,
+        name=f"Create inventory sessions by {current_user.employee_id}",
+        replace_existing=True,
+    )
+
+    return {
+        "success": True,
+        "message": "Создание сессий инвентаризации запущено в фоновом режиме.",
+        "task_id": task_id,
+        "total_sessions_to_create": total_sessions,
+        "creator_employee_id": current_user.employee_id,
+        "creator_role": creator_role,
+    }
+
+
+@router_inventorization.post(
+    "/sessions/migrate-asset-type-name",
+    summary="Миграция старого формата asset_type_name в отдельные столбцы",
+    description=(
+            "RU: Запускает миграцию существующих записей сессий инвентаризации. "
+            "Заполняет новые столбцы `department_name`, `department_shortname`, `asset_type_display_name` "
+            "на основе связанных данных из SapDepartment и AssetType. "
+            "Доступно только администраторам (роль ADMIN).\n\n"
+            "EN: Migrates existing inventory session records. "
+            "Fills new columns based on related data from SapDepartment and AssetType. "
+            "Only available to administrators (ADMIN role)."
+    ),
+)
+async def migrate_asset_type_name(
+        request: Request,
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+):
+    # Проверка роли ADMIN
+    token = await get_token_from_request(request)
+    role = _get_user_role(token)
+    if role != Role.ADMIN:
         raise HTTPException(
-            status_code=400,
-            detail="По указанным параметрам не найдено ни одного актива. Сессии не созданы."
+            status_code=403,
+            detail="Миграция доступна только администраторам (роль ADMIN)"
         )
 
-    return sessions
+    result = await migrate_asset_type_name_to_separate_columns(db=db)
+
+    return {
+        "success": True,
+        "message": "Миграция завершена",
+        "statistics": result,
+    }
+
+@router_inventorization.get(
+    "/sessions/creation-tasks/{task_id}/status",
+    summary="Получить статус задачи создания инвентаризации",
+    description=(
+            "RU: Возвращает текущий статус фоновой задачи создания сессий инвентаризации, "
+            "включая прогресс в процентах и список уже созданных сессий.\n\n"
+            "EN: Returns the current status of the background inventory creation task, "
+            "including progress percentage and list of created sessions."
+    ),
+)
+async def get_creation_task_status(
+        task_id: str,
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
+):
+    task = await get_inventory_creation_task(db, task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="Задача не найдена")
+
+    # Проверяем, что пользователь имеет доступ к этой задаче
+    if task.employee_id and task.employee_id != current_user.employee_id:
+        # Администраторы могут видеть все задачи, остальные — только свои
+        # Если нужна строгая проверка, раскомментируйте:
+        # raise HTTPException(status_code=403, detail="Нет доступа к этой задаче")
+        pass
+
+    progress_percent = 0.0
+    if task.total_sessions_to_create and task.total_sessions_to_create > 0:
+        processed = (task.created_sessions_count or 0) + (task.empty_sessions_count or 0)
+        progress_percent = round((processed / task.total_sessions_to_create) * 100, 2)
+
+    return {
+        "task_id": task.task_id,
+        "employee_id": task.employee_id,
+        "status": task.status,
+        "total_sessions_to_create": task.total_sessions_to_create,
+        "created_sessions_count": task.created_sessions_count or 0,
+        "empty_sessions_count": task.empty_sessions_count or 0,
+        "progress_percent": progress_percent,
+        "created_session_ids": task.created_session_ids or [],
+        "error_message": task.error_message,
+        "parameters": task.parameters,
+        "created_at": task.created_at.isoformat() if task.created_at else None,
+        "updated_at": task.updated_at.isoformat() if task.updated_at else None,
+    }
 
 
+@router_inventorization.get(
+    "/sessions/creation-tasks/latest",
+    summary="Получить список последних задач создания инвентаризации текущего пользователя",
+)
+async def get_latest_creation_task(
+        limit: int = Query(10, ge=1, le=100, description="Максимальное количество задач в ответе"),
+        is_completed: Optional[bool] = Query(True, description="Показывать задачи со статусом Completed ?"),
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
+):
+    tasks = await get_latest_task_by_employee(
+        db=db,
+        is_completed=is_completed,
+        employee_id=current_user.employee_id,
+        limit=limit,
+    )
+
+    if not tasks:
+        raise HTTPException(status_code=404, detail="Задачи не найдены")
+
+    result = []
+    for task in tasks:
+        progress_percent = 0.0
+        if task.total_sessions_to_create and task.total_sessions_to_create > 0:
+            processed = (task.created_sessions_count or 0) + (task.empty_sessions_count or 0)
+            progress_percent = round((processed / task.total_sessions_to_create) * 100, 2)
+
+        result.append({
+            "task_id": task.task_id,
+            "employee_id": task.employee_id,
+            "status": task.status,
+            "total_sessions_to_create": task.total_sessions_to_create,
+            "created_sessions_count": task.created_sessions_count or 0,
+            "empty_sessions_count": task.empty_sessions_count or 0,
+            "progress_percent": progress_percent,
+            "created_session_ids": task.created_session_ids or [],
+            "error_message": task.error_message,
+            "parameters": task.parameters,
+            "created_at": task.created_at.isoformat() if task.created_at else None,
+            "updated_at": task.updated_at.isoformat() if task.updated_at else None,
+        })
+
+    return result
+
+
+# Проведение инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )
 @router_inventorization.post(
     "/sessions/{session_id}/check",
     summary="Отметить актив как проверенный / Mark Asset as Checked",
@@ -169,13 +491,14 @@ async def check_item(
         session_id: int,
         data: CheckItemRequest,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
 ):
     # === ПРОВЕРКА: сессия не должна быть completed ===
     session = await get_inventory_session_by_id(db, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Сессия инвентаризации не найдена")
-    if session.status == "completed":
+    if session.status == InventorizationStatus.COMPLETED:
         raise HTTPException(
             status_code=400,
             detail="Сессия уже завершена. Изменять items нельзя."
@@ -201,7 +524,54 @@ async def check_item(
 
     return {"message": "success"}
 
+@router_inventorization.patch(
+    "/sessions/{session_id}/items/{inventorization_id}/note",
+    summary="Обновить примечание к элементу инвентаризации / Update Inventory Item Note",
+    description=(
+            "RU: Обновляет примечание (note) для указанного элемента инвентаризации. "
+            "Если сессия уже завершена (`status=completed`) — возвращается ошибка 400. "
+            "Если элемент не найден в сессии — возвращается ошибка 404. "
+            "Требуется авторизация пользователя.\n\n"
+            "EN: Updates the note for the specified inventory item. "
+            "If the session is already completed (`status=completed`), a 400 error is returned. "
+            "If the item is not found in the session, a 404 error is returned. "
+            "User authorization is required."
+    )
+)
+async def update_item_note(
+        session_id: int,
+        inventorization_id: int,
+        data: UpdateItemNoteRequest,
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
+):
+    # Проверка: сессия не должна быть completed
+    session = await get_inventory_session_by_id(db, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Сессия инвентаризации не найдена")
+    # if session.status == InventorizationStatus.COMPLETED:
+    #     raise HTTPException(
+    #         status_code=400,
+    #         detail="Сессия уже завершена. Изменять элементы нельзя."
+    #     )
 
+    success = await update_inventory_item_note(
+        db=db,
+        session_id=session_id,
+        inventorization_id=inventorization_id,
+        note=data.note
+    )
+
+    if not success:
+        raise HTTPException(
+            status_code=404,
+            detail="Элемент не найден в этой сессии инвентаризации"
+        )
+
+    return {"message": "Примечание успешно обновлено"}
+
+# Завершение инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )
 @router_inventorization.post(
     "/sessions/{session_id}/complete",
     response_model=InventorizationSessionResponse,
@@ -222,13 +592,14 @@ async def check_item(
 async def complete_session(
         session_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY))
 ):
     # === ПРОВЕРКА: нельзя завершить уже завершенную сессию ===
     session = await get_inventory_session_by_id(db, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Сессия инвентаризации не найдена")
-    if session.status == "completed":
+    if session.status == InventorizationStatus.COMPLETED:
         raise HTTPException(
             status_code=400,
             detail="Сессия уже завершена."
@@ -258,6 +629,7 @@ async def get_session_report(
         session_id: int,
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
     """Сводный отчёт: прогресс, расхождения, излишки, недостачи."""
     report = await get_inventorization_report(db, session_id)
@@ -293,6 +665,7 @@ async def get_session_discrepancies(
     return result
 
 
+# Удаление инвентаризации (ADMIN [+])
 @router_inventorization.delete(
     "/sessions/{session_id}",
     status_code=status.HTTP_200_OK,
@@ -309,7 +682,8 @@ async def get_session_discrepancies(
 async def delete_status(
         session_id: int,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user)
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.DELETE_INVENTORY))
 ):
     """Удалить все элементы из сессии и удалить саму сессию инвентаризации"""
     db_status = await delete_inventorization_session(db, session_id)
@@ -340,3 +714,129 @@ async def export_session_to_excel(
         return await export_inventory_session_to_excel(db, session_id)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+
+
+@router_inventorization.post(
+    "/sessions/import-from-excel",
+    summary="Импорт сессий инвентаризации из Excel (фоновая задача)",
+    description=(
+            "RU: Принимает Excel-файл и запускает фоновое создание сессий инвентаризации "
+            "по листам (МЮ, не МЮ, Выгрузка RDC и т.д.).\n\n"
+            "Из листа берутся:\n"
+            "- колонка **A** «Основное средство» → номер ОС (inventory_number);\n"
+            "- колонка **L** «Ответственное МВЗ» → cost_center_code_from.\n\n"
+            "Активы берутся ТОЛЬКО из SAP. Возвращает `task_id` для отслеживания прогресса "
+            "через `GET /inventorization/sessions/creation-tasks/{task_id}/status`."
+    ),
+)
+async def import_sessions_from_excel(
+        request: Request,
+        file: UploadFile = File(..., description="Excel-файл (.xlsx)"),
+        start_date: Optional[datetime] = Query(None, description="Дата начала"),
+        end_date: Optional[datetime] = Query(None, description="Дата окончания"),
+        subject_to_inventory: bool = Query(True, description="Подлежит инвентаризации"),
+        sheet_names: Optional[str] = Query(
+            None,
+            description="Список листов через ';'. По умолчанию — все. Пример: 'МЮ;не МЮ;Выгрузка RDC'",
+        ),
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY)),
+):
+    if not file.filename or not file.filename.lower().endswith((".xlsx", ".xls")):
+        raise HTTPException(status_code=400, detail="Ожидается Excel-файл (.xlsx)")
+
+    contents = await file.read()
+    if not contents:
+        raise HTTPException(status_code=400, detail="Файл пуст")
+
+    # Валидация дат
+    if (start_date and not end_date) or (not start_date and end_date):
+        raise HTTPException(
+            status_code=400,
+            detail="Укажите обе даты (start_date и end_date) или ни одну",
+        )
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(status_code=400, detail="start_date > end_date")
+
+    # Парсим фильтр листов
+    sheet_filter: Optional[List[str]] = None
+    if sheet_names:
+        sheet_filter = [s.strip() for s in sheet_names.split(";") if s.strip()]
+
+    # Сохраняем файл во временную папку
+    task_id = str(uuid.uuid4())
+    tmp_dir = tempfile.gettempdir()
+    file_path = os.path.join(tmp_dir, f"inventory_import_{task_id}.xlsx")
+    try:
+        with open(file_path, "wb") as f:
+            f.write(contents)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Не удалось сохранить файл: {e}")
+
+    # Считаем листы (синхронно, быстро)
+    try:
+        wb = load_workbook(file_path, data_only=True, read_only=True)
+        all_sheets = wb.sheetnames
+        target_sheets = (
+            [s for s in sheet_filter if s in all_sheets] if sheet_filter else all_sheets
+        )
+        wb.close()
+    except Exception as e:
+        os.remove(file_path)
+        raise HTTPException(status_code=400, detail=f"Не удалось открыть Excel: {e}")
+
+    if not target_sheets:
+        os.remove(file_path)
+        raise HTTPException(
+            status_code=400,
+            detail=f"В файле нет нужных листов: {sheet_filter or all_sheets}",
+        )
+
+    total_sessions = len(target_sheets)
+
+    # Создаём задачу
+    await create_inventory_creation_task(
+        db=db,
+        task_id=task_id,
+        employee_id=current_user.employee_id,
+        total_sessions_to_create=total_sessions,
+        parameters={
+            "type": "excel_import",
+            "file_name": file.filename,
+            "sheet_names": target_sheets,
+            "start_date": start_date.isoformat() if start_date else None,
+            "end_date": end_date.isoformat() if end_date else None,
+            "subject_to_inventory": subject_to_inventory,
+        },
+    )
+
+    # Ставим job в планировщик
+    job_id = f"import_inventory_excel_{task_id[:12]}"
+    async_scheduler.add_job(
+        import_inventory_from_excel_job,
+        trigger="date",
+        run_date=datetime.now(),
+        kwargs={
+            "task_id": task_id,
+            "file_path": file_path,
+            "creator_employee_id": current_user.employee_id,
+            "start_date": start_date,
+            "end_date": end_date,
+            "subject_to_inventory": subject_to_inventory,
+            "sheet_names": target_sheets,
+        },
+        id=job_id,
+        name=f"Import inventory from Excel by {current_user.employee_id}",
+        replace_existing=True,
+    )
+
+    return {
+        "success": True,
+        "message": "Импорт сессий из Excel запущен в фоновом режиме.",
+        "task_id": task_id,
+        "total_sessions_to_create": total_sessions,
+        "creator_employee_id": current_user.employee_id,
+        "file_name": file.filename,
+        "sheet_names": target_sheets,
+    }

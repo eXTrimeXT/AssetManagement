@@ -288,7 +288,7 @@ async def get_confirmations_list(
         employee_id: Optional[str] = None,
         status: Optional[str] = None,
         page: int = 1,
-        page_size: int = 50
+        page_size: int = 100
 ) -> dict:
     """Получить список запросов на подтверждение с фильтрами и обогащенными данными"""
     data_query = (

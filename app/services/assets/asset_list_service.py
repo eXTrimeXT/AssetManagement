@@ -59,7 +59,7 @@ def _normalize_employee_id(raw: Any) -> Optional[str]:
 async def get_assets_list_with_sap(
         db: AsyncSession,
         page: int = 1,
-        page_size: int = 50,
+        page_size: int = 100,
         asset_id: Optional[int] = None,
         material_id: Optional[str] = None,
         name: Optional[str] = None,
@@ -83,7 +83,7 @@ async def get_assets_list_with_sap(
         next_service_start: Optional[date] = None,
         next_service_end: Optional[date] = None,
         material_class: Optional[str] = None,
-        is_write_off_date: Optional[bool] = False,
+        is_write_off_date: SearchMode = "ALL",
 ) -> Dict[str, Any]:
     """
     Возвращает объединённый список активов из локальной БД и SAP с корректной
@@ -181,69 +181,8 @@ async def get_assets_list_with_sap(
                 cost_center_code=cost_center_code,
                 cost_center_shortname=cost_center_shortname,
                 material_class=material_class,
+                is_write_off_date=is_write_off_date
             )
-
-    # # ------------------------------------------------------------------
-    # # Собираем объединённый список
-    # # ------------------------------------------------------------------
-    # combined: List[Dict[str, Any]] = []
-    # used_local_asset_ids: set = set()  # чтобы не добавить чисто локальный дважды
-    #
-    # # 3a. SAP-активы (с подмешиванием локальных переопределений)
-    # # Загружаем связанные сущности для переопределений и SAP-employee одним заходом
-    # override_asset_ids = [a.asset_id for a in overrides_by_material.values()]
-    # override_asset_ids += [a.asset_id for a in overrides_by_inventory.values() if a.asset_id not in override_asset_ids]
-    # overrides_full = await _load_local_assets_by_ids(db, override_asset_ids)
-    #
-    # # Перезаполняем карты полноценными объектами (с eager-loaded связями)
-    # overrides_by_material.clear()
-    # overrides_by_inventory.clear()
-    # for asset in overrides_full:
-    #     if asset.material_id:
-    #         overrides_by_material[asset.material_id] = asset
-    #     if asset.inventory_id:
-    #         overrides_by_inventory[asset.inventory_id] = asset
-    #     # used_local_asset_ids.add(asset.asset_id)
-    #
-    # # Обогащение SAP-элементов сотрудниками/департаментами
-    # employees_map, departments_map = await _load_maps_for_sap_items(db, sap_items)
-    # only_local_asset_size = 0
-    # for sap_item in sap_items:
-    #     mat = sap_item.get("material_id")
-    #     inv = sap_item.get("inventory_number")
-    #     override = overrides_by_material.get(mat) if mat else None
-    #     if override is None and inv:
-    #         override = overrides_by_inventory.get(inv)
-    #
-    #     if override is not None:
-    #         merged = _merge_sap_with_local(sap_item, override, employees_map, departments_map)
-    #         used_local_asset_ids.add(override.asset_id)
-    #     else:
-    #         merged = _build_virtual_asset(sap_item, employees_map, departments_map)
-    #     combined.append(merged)
-    #
-    # # 3b. Чисто локальные активы (без material_id и не использованные как переопределения)
-    # for asset in local_only_assets:
-    #     if asset.asset_id in used_local_asset_ids:
-    #         continue
-    #     combined.append(_asset_to_response_dict(asset))
-    #     used_local_asset_ids.add(asset.asset_id)
-    #     only_local_asset_size += 1
-    #
-    # # 3c. Локальные активы с material_id, которые НЕ совпали ни с одним SAP-элементом
-    # # (SAP мог отфильтровать их по своим фильтрам) — добавляем как локальные,
-    # # чтобы они не потерялись. Но ТОЛЬКО если SAP вернул непустой результат,
-    # # иначе это может быть просто актив, отсутствующий в SAP.
-    # # Согласно требованию "SAP-активы + локальные активы = смешанные активы + фильтры",
-    # # такие активы должны попасть в выдачу, если проходят локальные фильтры.
-    # only_merged_asset_size = 0
-    # for asset in local_assets:
-    #     if asset.asset_id in used_local_asset_ids:
-    #         continue
-    #     # Актив с material_id, но SAP его не вернул (или SAP не запрашивался)
-    #     combined.append(_asset_to_response_dict(asset))
-    #     used_local_asset_ids.add(asset.asset_id)
-    #     only_merged_asset_size += 1
 
     # ------------------------------------------------------------------
     # Собираем объединённый список
@@ -291,57 +230,6 @@ async def get_assets_list_with_sap(
         combined.append(_asset_to_response_dict(asset))
         used_local_asset_ids.add(asset.asset_id)
         only_merged_asset_size += 1
-
-    # # ------------------------------------------------------------------
-    # # Применяем ЛОКАЛЬНЫЕ фильтры к объединённому списку
-    # #    (asset_type_id, model_id, asset_status, parent_id, next_service, material_class,
-    # #     cost_center_* — т.к. после слияния у SAP-активов появились локальные поля)
-    # # ------------------------------------------------------------------
-    # combined = _filter_combined(
-    #     combined,
-    #     asset_status=asset_status,
-    #     model_id=model_id,
-    #     asset_type_id=asset_type_id,
-    #     parent_id=parent_id,
-    #     next_service_start=next_service_start,
-    #     next_service_end=next_service_end,
-    #     material_class=material_class,
-    #     cost_center_code=cost_center_code,
-    #     cost_center_code_from=cost_center_code_from,
-    #     cost_center_shortname=cost_center_shortname,
-    #     cost_center_shortname_from=cost_center_shortname_from,
-    #     cost_center_code_from_search_mode=cost_center_code_from_search_mode,
-    #     cost_center_shortname_from_mode=cost_center_shortname_from_mode,
-    #     cost_center_shortname_mode=cost_center_shortname_mode,
-    # )
-    #
-    # # ------------------------------------------------------------------
-    # # Сортировка и пагинация
-    # # ------------------------------------------------------------------
-    # combined.sort(key=_sort_key, reverse=True)
-    #
-    # # Собираем нормальное общее количество активов
-    # # SAP-активы - объединенные активы + только локальные активы
-    # # SAP-активы + локальные активы. В целом объединенные можно не учитывать т.к. они и есть sap_total_from_api
-    # # total = sap_total_from_api + only_local_asset_size
-    # # if total == 0: total = only_merged_asset_size
-    # # start = (page - 1) * page_size
-    # # end = start + page_size
-    # # page_items = combined[start:end]
-    #
-    # # ------------------------------------------------------------------
-    # # Сортировка и пагинация
-    # # ------------------------------------------------------------------
-    # combined.sort(key=_sort_key, reverse=True)
-    #
-    # # ИСТИННЫЙ TOTAL: длина уже отфильтрованного объединённого списка
-    # total = len(combined)
-    #
-    # start = (page - 1) * page_size
-    # end = start + page_size
-    # page_items = combined[start:end]
-    #
-    # return _build_paginated_response(page_items, total=total, page=page, page_size=page_size)
 
     # ------------------------------------------------------------------
     # Применяем ЛОКАЛЬНЫЕ фильтры к объединённому списку
@@ -455,7 +343,7 @@ def _apply_local_filters(
         next_service_start: Optional[date] = None,
         next_service_end: Optional[date] = None,
         material_class: Optional[str] = None,
-        is_write_off_date: Optional[bool] = False,
+        is_write_off_date: SearchMode = "ALL",
 ):
     """Применяет локальные SQL-фильтры к запросу Asset."""
     if is_sap == "merge":
@@ -469,7 +357,8 @@ def _apply_local_filters(
     if name:
         query = query.where(Asset.name.ilike(f"%{name}%"))
     if inventory_id:
-        query = query.where(Asset.inventory_id.ilike(f"%{inventory_id}%"))
+        # query = query.where(Asset.inventory_id.ilike(f"%{inventory_id}%"))
+        query = query.where(Asset.inventory_id == inventory_id)
     if serial_number:
         query = query.where(Asset.serial_number.ilike(f"%{serial_number}%"))
     if model_id is not None:
@@ -486,12 +375,16 @@ def _apply_local_filters(
         query = query.where(AssetStatus.status == asset_status)
 
     if employee_id:
+        # Дополняем employee_id до нужной длины
+        if len(employee_id) < 10:
+            employee_id = '0'*(10-len(employee_id)) + employee_id
         emp_subq = (
             select(AssetAssignment.asset_id)
-            .where(AssetAssignment.employee_id == employee_id)
+            .where(
+                AssetAssignment.employee_id == employee_id,
+                AssetAssignment.end_date.is_(None)
+            )
         )
-        if only_my:
-            emp_subq = emp_subq.where(AssetAssignment.end_date.is_(None))
         query = query.where(Asset.asset_id.in_(emp_subq.scalar_subquery()))
 
     # cost_center_code (владелец)
@@ -513,7 +406,7 @@ def _apply_local_filters(
         elif ccc_from_list:
             query = query.where(or_(
                 Asset.cost_center_code_from.in_(ccc_from_list),
-                Asset.cost_center_code_from.is_(None),
+                # Asset.cost_center_code_from.is_(None),  # Показывать активы без МВЗ
             ))
 
     # cost_center_shortname (владелец) с режимом
@@ -529,7 +422,7 @@ def _apply_local_filters(
         elif ccs_list:
             query = query.where(or_(
                 Asset.cost_center_shortname.in_(ccs_list),
-                Asset.cost_center_shortname.is_(None),
+                # Asset.cost_center_shortname.is_(None),  # Показывать активы без МВЗ
             ))
 
     # cost_center_shortname_from (ответственный) с режимом
@@ -545,7 +438,7 @@ def _apply_local_filters(
         elif ccs_from_list:
             query = query.where(or_(
                 Asset.cost_center_shortname_from.in_(ccs_from_list),
-                Asset.cost_center_shortname_from.is_(None),
+                # Asset.cost_center_shortname_from.is_(None),  # Показывать активы без МВЗ
             ))
 
     if next_service_start is not None:
@@ -553,11 +446,17 @@ def _apply_local_filters(
     if next_service_end is not None:
         query = query.where(Asset.next_service <= next_service_end)
 
-    # Фильтр на списанные активы: показываем только те, у которых есть реальная дата списания
-    if is_write_off_date:
+    # Показываем только списанные
+    if is_write_off_date == "NOT_NULLS":
         query = query.where(
             Asset.write_off_date.is_not(None),
             Asset.write_off_date != "00000000"
+        )
+    # Показываем только НЕ списанные
+    elif is_write_off_date == "NULLS":
+        query = query.where(
+            Asset.write_off_date.is_(None),
+            Asset.write_off_date == "00000000"
         )
     return query
 
@@ -599,6 +498,7 @@ async def _fetch_all_sap_materials(
         cost_center_code: Optional[str] = None,
         cost_center_shortname: Optional[str] = None,
         material_class: Optional[str] = None,
+        is_write_off_date: SearchMode = "ALL"
 ) -> Tuple[List[Dict[str, Any]], int]:
     """
     Загружает SAP-активы батчами до SAP_MAX_FETCH или до полного покрытия total.
@@ -624,6 +524,7 @@ async def _fetch_all_sap_materials(
             cost_center_code=cost_center_code,
             cost_center_shortname=cost_center_shortname,
             material_class=material_class,
+            is_write_off_date=is_write_off_date
         )
 
         if not resp.get("success"):
@@ -666,6 +567,8 @@ async def fetch_sap_materials(
         cost_center_shortname: Optional[str] = None,
         is_long_serial_number: bool = True,
         material_class: Optional[str] = None,
+        is_write_off_date: SearchMode = "ALL",
+        subject_to_inventory: SearchMode = "ALL" # ALL, NOT_NULLS - с галочкой инвентаризации, NULLS - без галочки инвентаризации
 ) -> Dict[str, Any]:
     """Один запрос к SAP API с fallback по серийному номеру."""
     headers = {"X-API-Token": X_API_TOKEN}
@@ -701,6 +604,10 @@ async def fetch_sap_materials(
         params["cost_center_shortname"] = cost_center_shortname
     if material_class:
         params["material_class"] = material_class
+    if is_write_off_date:
+        params["write_off_date_search_mode"] = is_write_off_date
+    if subject_to_inventory:
+        params["subject_to_inventory"] = subject_to_inventory
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -740,6 +647,7 @@ async def fetch_sap_materials(
             cost_center_shortname=cost_center_shortname,
             is_long_serial_number=False,
             material_class=material_class,
+            is_write_off_date=is_write_off_date
         )
 
     return resp

@@ -142,7 +142,7 @@ async def get_notifications_by_employee(
         db: AsyncSession,
         employee_id: str,
         page: int = 1,
-        page_size: int = 50,
+        page_size: int = 100,
         only_unread: bool = False,
         asset_id: Optional[int] = None,
         session_id: Optional[int] = None,

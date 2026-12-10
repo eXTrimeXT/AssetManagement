@@ -230,12 +230,14 @@ async def bulk_save_assets(
 @router_excel_import.get("/import-template")
 async def get_import_template():
     columns = [
+        "Номер основного средства / Asset number",
         "Инвентарный номер / Inventory number", "Тип и модель ПК / PC type and model",
         "Серийный номер / Serial Number", "Комментарий", "Дата выдачи / Issue Date",
         "Дата покупки / Purchasing Date", "Дата обслуживания / Service date",
         "Период обслуживания / Service period", "Период проверки / Check period"
     ]
     example_data = [{
+        "Номер основного средства / Asset number": "010000002985",
         "Инвентарный номер / Inventory number": "0088", "Тип и модель ПК / PC type and model": "Ноутбук Dell Latitude 5520",
         "Серийный номер / Serial Number": "SN987654321", "Комментарий": "Выдан сотруднику отдела разработки",
         "Дата выдачи / Issue Date": "2023-10-01", "Дата покупки / Purchasing Date": "2023-09-15",

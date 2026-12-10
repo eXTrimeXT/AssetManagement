@@ -134,29 +134,12 @@ async def complete_inventory_session_job(session_id: int):
                 return
 
             session.status = InventorizationStatus.COMPLETED
+            session.closed_by = "Планировщик"
+
             await db.commit()
             logger.info(f"[INVENTORY SCHEDULER] Сессия {session_id} автоматически переведена в статус COMPLETED")
     except Exception as e:
         logger.error(f"[INVENTORY SCHEDULER] Ошибка при завершении сессии {session_id}: {e}", exc_info=True)
-
-
-# def calculate_total_sessions(
-#         asset_type_ids: Optional[list],
-#         department_codes: Optional[list],
-#         material_classes: Optional[list],
-# ) -> int:
-#     """Вычисляет общее количество сессий, которые будут созданы (декартово произведение)."""
-#     depts = department_codes if department_codes else [None]
-#     classes = material_classes if material_classes else []
-#     types = asset_type_ids if asset_type_ids else []
-#
-#     total = 0
-#     for _ in depts:
-#         if classes and types:
-#             total += len(classes) * len(types)
-#         else:
-#             total += len(classes) + len(types) if (classes or types) else 1
-#     return total
 
 
 def calculate_total_sessions(

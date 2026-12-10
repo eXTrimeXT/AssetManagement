@@ -60,6 +60,8 @@ class InventorizationSessionResponse(BaseModel):
     end_date: Optional[datetime] = None
     created_by: Optional[str] = None
     created_by_full_name: Optional[str] = None
+    closed_by: Optional[str] = None
+    closed_by_full_name: Optional[str] = None
     subject_to_inventory: Optional[bool] = None
 
     model_config = ConfigDict(from_attributes=True)

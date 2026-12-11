@@ -1241,16 +1241,180 @@ async def _get_mvz_map_for_items(
 
     return mvz_map
 
+# async def export_inventory_session_to_excel(
+#         db: AsyncSession,
+#         session_id: int
+# ) -> StreamingResponse:
+#     """Экспортировать сессию инвентаризации в Excel файл с расширенной статистикой."""
+#     session = await get_inventory_session_by_id(db, session_id)
+#     if not session:
+#         raise ValueError("Сессия не найдена")
+#
+#     # Получаем все элементы сессии
+#     result = await db.execute(
+#         select(InventorizationItem)
+#         .where(InventorizationItem.session_id == session_id)
+#         .options(selectinload(InventorizationItem.checked_employee))
+#         .order_by(InventorizationItem.inventorization_id)
+#     )
+#     items = result.scalars().all()
+#
+#     # Расчет сводной статистики
+#     total_assets = len(items)
+#     checked_assets = sum(1 for item in items if item.is_checked)
+#     dept_codes_str = session.department_codes if session.department_codes else "Не указаны"
+#
+#     # Получаем МВЗ по material_id
+#     mvz_map = await _get_mvz_map_for_items(
+#         items=items,
+#         subject_to_inventory=session.subject_to_inventory,
+#     )
+#
+#     # Ru label for status
+#     ru_status = InventorizationStatus.get_ru_label(session.status)
+#
+#     # Создаем Excel файл
+#     wb = Workbook()
+#     ws = wb.active
+#     ws.title = "Инвентаризация"
+#
+#     # Заголовок с информацией о сессии
+#     ws['A1'] = "Сессия инвентаризации"
+#     ws['A1'].font = ws['A1'].font.copy(bold=True, size=14)
+#
+#     ws['A3'] = "ID сессии:"
+#     ws['B3'] = session.session_id
+#     ws['A4'] = "Тип актива:"
+#     ws['B4'] = session.asset_type_name or "Не указан"
+#     ws['A5'] = "Статус:"
+#     ws['B5'] = ru_status
+#     ws['A6'] = "Дата создания:"
+#     ws['B6'] = session.created_at.strftime("%Y-%m-%d %H:%M:%S") if session.created_at else ""
+#     ws['A7'] = "Дата начала:"
+#     ws['B7'] = session.start_date.strftime("%Y-%m-%d %H:%M:%S") if session.start_date else ""
+#     ws['A8'] = "Дата окончания:"
+#     ws['B8'] = session.end_date.strftime("%Y-%m-%d %H:%M:%S") if session.end_date else ""
+#
+#     # Добавляем строки со статистикой
+#     ws['A9'] = "Коды департаментов:"
+#     ws['B9'] = dept_codes_str
+#     ws['A10'] = "Всего активов в сессии:"
+#     ws['B10'] = total_assets
+#     ws['A11'] = "Проверено активов:"
+#     ws['B11'] = checked_assets
+#
+#     # Заголовки таблицы (сдвинуты вниз на 3 строки, было 10, стало 13)
+#     headers = [
+#         "ID",
+#         "ID актива / Material ID",  # Немного уточнил название заголовка
+#         "Название актива",
+#         "Серийный номер",
+#         "Инвентарный номер",
+#         "Учетное кол-во",
+#         "Фактическое кол-во",
+#         "Проверено",
+#         "Проверил",
+#         "Разница",
+#         "МВЗ",
+#         "Код МВЗ",
+#     ]
+#
+#     start_row = 13  # начало таблицы
+#     for col, header in enumerate(headers, start=1):
+#         cell = ws.cell(row=start_row, column=col, value=header)
+#         cell.font = cell.font.copy(bold=True)
+#         cell.fill = cell.fill.copy(fgColor="D3D3D3")
+#
+#     # Данные элементов
+#     for idx, item in enumerate(items, start=start_row + 1):
+#         ws.cell(row=idx, column=1, value=item.inventorization_id)
+#         # Красивый вывод: либо ID актива, либо пометка SAP + material_id
+#         ws.cell(row=idx, column=2, value=item.asset_id if item.asset_id else f"SAP ({item.material_id})")
+#         ws.cell(row=idx, column=3, value=item.asset_name)
+#         ws.cell(row=idx, column=4, value=item.serial_number or "")
+#         ws.cell(row=idx, column=5, value=item.inventory_id or "")
+#         ws.cell(row=idx, column=6, value=item.quantity)
+#         ws.cell(row=idx, column=7, value=item.quantity_fact if item.quantity_fact is not None else "")
+#         ws.cell(row=idx, column=8, value="Да" if item.is_checked else "Нет")
+#
+#         # Проверяющий сотрудник
+#         checked_by_name = ""
+#         if item.checked_employee:
+#             checked_by_name = f"{item.checked_employee.last_name} {item.checked_employee.first_name} {item.checked_employee.middle_name or ''}".strip()
+#         elif item.checked_by:
+#             checked_by_name = item.checked_by
+#         ws.cell(row=idx, column=9, value=checked_by_name)
+#
+#         # Разница
+#         if item.quantity_fact is not None and item.quantity is not None:
+#             difference = item.quantity_fact - item.quantity
+#             ws.cell(row=idx, column=10, value=difference)
+#         else:
+#             ws.cell(row=idx, column=10, value="")
+#
+#         # МВЗ
+#         mvz_info = mvz_map.get(str(item.material_id).strip(), {}) if item.material_id else {}
+#         # Название МВЗ — приоритет shortname (аббревиатура, компактно), fallback name
+#         mvz_display = mvz_info.get("shortname") or ""
+#         mvz_display = mvz_info.get("name") or ""
+#         mvz_code = mvz_info.get("code") or ""
+#
+#         ws.cell(row=idx, column=11, value=mvz_display)   # «МВЗ»
+#         ws.cell(row=idx, column=12, value=mvz_code)      # «Код МВЗ»
+#
+#     # Автоматическая ширина колонок
+#     for column in ws.columns:
+#         max_length = 0
+#         column_letter = column[0].column_letter
+#         for cell in column:
+#             try:
+#                 if len(str(cell.value)) > max_length:
+#                     max_length = len(str(cell.value))
+#             except:
+#                 pass
+#         adjusted_width = min(max_length + 2, 50)
+#         ws.column_dimensions[column_letter].width = adjusted_width
+#
+#     # Сохраняем в буфер
+#     output = io.BytesIO()
+#     wb.save(output)
+#     output.seek(0)
+#
+#     # Формируем имя файла
+#     filename = f"inventory_session_{session_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
+#
+#     return StreamingResponse(
+#         output,
+#         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+#         headers={"Content-Disposition": f"attachment; filename={filename}"}
+#     )
+
+
 async def export_inventory_session_to_excel(
         db: AsyncSession,
         session_id: int
 ) -> StreamingResponse:
-    """Экспортировать сессию инвентаризации в Excel файл с расширенной статистикой."""
+    """
+    Экспортирует сессию инвентаризации в Excel-файл.
+
+    Особенности:
+    - Подтягивает МВЗ (название + код) из SAP по каждому `material_id`
+      через параллельные запросы (`_get_mvz_map_for_items`).
+    - Включает автофильтр по всем колонкам (включая «МВЗ» и «Код МВЗ»).
+    - Фиксирует шапку при скролле (`freeze_panes`).
+    - Подсвечивает пустые «МВЗ» красным (если `material_id` есть, но SAP не вернул).
+    - Создаёт отдельный лист «Без МВЗ» со списком активов, для которых
+      не удалось получить МВЗ (быстрый контроль).
+    """
+    from openpyxl.utils import get_column_letter
+    from openpyxl.formatting.rule import CellIsRule
+    from openpyxl.styles import PatternFill
+
     session = await get_inventory_session_by_id(db, session_id)
     if not session:
         raise ValueError("Сессия не найдена")
 
-    # Получаем все элементы сессии
+    # === 1. Получаем все элементы сессии ===
     result = await db.execute(
         select(InventorizationItem)
         .where(InventorizationItem.session_id == session_id)
@@ -1259,26 +1423,26 @@ async def export_inventory_session_to_excel(
     )
     items = result.scalars().all()
 
-    # Расчет сводной статистики
+    # === 2. Сводная статистика ===
     total_assets = len(items)
     checked_assets = sum(1 for item in items if item.is_checked)
     dept_codes_str = session.department_codes if session.department_codes else "Не указаны"
 
-    # Получаем МВЗ по material_id
+    # === 3. Получаем МВЗ по material_id (параллельно, с кэшем) ===
     mvz_map = await _get_mvz_map_for_items(
         items=items,
         subject_to_inventory=session.subject_to_inventory,
     )
 
-    # Ru label for status
+    # === 4. Статус на русском ===
     ru_status = InventorizationStatus.get_ru_label(session.status)
 
-    # Создаем Excel файл
+    # === 5. Создаём Excel ===
     wb = Workbook()
     ws = wb.active
     ws.title = "Инвентаризация"
 
-    # Заголовок с информацией о сессии
+    # === Заголовок с информацией о сессии ===
     ws['A1'] = "Сессия инвентаризации"
     ws['A1'].font = ws['A1'].font.copy(bold=True, size=14)
 
@@ -1295,7 +1459,7 @@ async def export_inventory_session_to_excel(
     ws['A8'] = "Дата окончания:"
     ws['B8'] = session.end_date.strftime("%Y-%m-%d %H:%M:%S") if session.end_date else ""
 
-    # Добавляем строки со статистикой
+    # === Статистика ===
     ws['A9'] = "Коды департаментов:"
     ws['B9'] = dept_codes_str
     ws['A10'] = "Всего активов в сессии:"
@@ -1303,10 +1467,10 @@ async def export_inventory_session_to_excel(
     ws['A11'] = "Проверено активов:"
     ws['B11'] = checked_assets
 
-    # Заголовки таблицы (сдвинуты вниз на 3 строки, было 10, стало 13)
+    # === 6. Заголовки таблицы ===
     headers = [
         "ID",
-        "ID актива / Material ID",  # Немного уточнил название заголовка
+        "ID актива / Material ID",
         "Название актива",
         "Серийный номер",
         "Инвентарный номер",
@@ -1319,76 +1483,150 @@ async def export_inventory_session_to_excel(
         "Код МВЗ",
     ]
 
-    start_row = 13  # начало таблицы
+    start_row = 13  # строка, с которой начинается таблица (шапка)
     for col, header in enumerate(headers, start=1):
         cell = ws.cell(row=start_row, column=col, value=header)
         cell.font = cell.font.copy(bold=True)
         cell.fill = cell.fill.copy(fgColor="D3D3D3")
 
-    # Данные элементов
+    # === 7. Данные элементов ===
     for idx, item in enumerate(items, start=start_row + 1):
         ws.cell(row=idx, column=1, value=item.inventorization_id)
-        # Красивый вывод: либо ID актива, либо пометка SAP + material_id
-        ws.cell(row=idx, column=2, value=item.asset_id if item.asset_id else f"SAP ({item.material_id})")
+        ws.cell(
+            row=idx, column=2,
+            value=item.asset_id if item.asset_id else f"SAP ({item.material_id})",
+        )
         ws.cell(row=idx, column=3, value=item.asset_name)
         ws.cell(row=idx, column=4, value=item.serial_number or "")
         ws.cell(row=idx, column=5, value=item.inventory_id or "")
         ws.cell(row=idx, column=6, value=item.quantity)
-        ws.cell(row=idx, column=7, value=item.quantity_fact if item.quantity_fact is not None else "")
+        ws.cell(
+            row=idx, column=7,
+            value=item.quantity_fact if item.quantity_fact is not None else "",
+        )
         ws.cell(row=idx, column=8, value="Да" if item.is_checked else "Нет")
 
         # Проверяющий сотрудник
         checked_by_name = ""
         if item.checked_employee:
-            checked_by_name = f"{item.checked_employee.last_name} {item.checked_employee.first_name} {item.checked_employee.middle_name or ''}".strip()
+            checked_by_name = " ".join(
+                p for p in [
+                    item.checked_employee.last_name,
+                    item.checked_employee.first_name,
+                    item.checked_employee.middle_name,
+                ] if p
+            )
         elif item.checked_by:
             checked_by_name = item.checked_by
         ws.cell(row=idx, column=9, value=checked_by_name)
 
         # Разница
         if item.quantity_fact is not None and item.quantity is not None:
-            difference = item.quantity_fact - item.quantity
-            ws.cell(row=idx, column=10, value=difference)
+            ws.cell(row=idx, column=10, value=item.quantity_fact - item.quantity)
         else:
             ws.cell(row=idx, column=10, value="")
 
-        # МВЗ
+        # === МВЗ ===
         mvz_info = mvz_map.get(str(item.material_id).strip(), {}) if item.material_id else {}
-        # Название МВЗ — приоритет shortname (аббревиатура, компактно), fallback name
-        mvz_display = mvz_info.get("shortname") or ""
-        mvz_display = mvz_info.get("name") or ""
+        mvz_name = mvz_info.get("name") or ""
         mvz_code = mvz_info.get("code") or ""
 
-        ws.cell(row=idx, column=11, value=mvz_display)   # «МВЗ»
-        ws.cell(row=idx, column=12, value=mvz_code)      # «Код МВЗ»
+        ws.cell(row=idx, column=11, value=mvz_name)   # «МВЗ» — полное название
+        ws.cell(row=idx, column=12, value=mvz_code)   # «Код МВЗ»
 
-    # Автоматическая ширина колонок
+    # === 8. Автофильтр + фиксация шапки ===
+    last_row = start_row + len(items)
+    last_col = len(headers)
+    ws.auto_filter.ref = f"A{start_row}:{get_column_letter(last_col)}{last_row}"
+    ws.freeze_panes = f"A{start_row + 1}"
+
+    # === 9. Подсветка пустых МВЗ красным (только если material_id есть, но SAP не вернул) ===
+    empty_mvz_fill = PatternFill(
+        start_color="FFC7CE",
+        end_color="FFC7CE",
+        fill_type="solid",
+    )
+    ws.conditional_formatting.add(
+        f"K{start_row + 1}:K{last_row}",
+        CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
+    )
+
+    # === 10. Автоматическая ширина колонок ===
     for column in ws.columns:
         max_length = 0
         column_letter = column[0].column_letter
         for cell in column:
             try:
-                if len(str(cell.value)) > max_length:
+                if cell.value is not None and len(str(cell.value)) > max_length:
                     max_length = len(str(cell.value))
-            except:
+            except Exception:
                 pass
         adjusted_width = min(max_length + 2, 50)
         ws.column_dimensions[column_letter].width = adjusted_width
 
-    # Сохраняем в буфер
+    # === 11. Лист «Без МВЗ» — только те, для кого не удалось получить МВЗ ===
+    missing_items = []
+    for item in items:
+        if not item.material_id:
+            continue
+        mvz_info = mvz_map.get(str(item.material_id).strip(), {})
+        if not mvz_info.get("code"):
+            missing_items.append(item)
+
+    if missing_items:
+        ws_missing = wb.create_sheet("Без МВЗ")
+        headers_missing = [
+            "ID",
+            "Material ID",
+            "Название актива",
+            "Инв. номер",
+            "МВЗ (название)",
+            "Код МВЗ",
+        ]
+        for col, h in enumerate(headers_missing, start=1):
+            c = ws_missing.cell(row=1, column=col, value=h)
+            c.font = c.font.copy(bold=True)
+            c.fill = c.fill.copy(fgColor="FFC7CE")
+
+        r = 2
+        for item in missing_items:
+            mvz_info = mvz_map.get(str(item.material_id).strip(), {})
+            ws_missing.cell(row=r, column=1, value=item.inventorization_id)
+            ws_missing.cell(row=r, column=2, value=item.material_id)
+            ws_missing.cell(row=r, column=3, value=item.asset_name)
+            ws_missing.cell(row=r, column=4, value=item.inventory_id or "")
+            ws_missing.cell(row=r, column=5, value=mvz_info.get("name") or "")
+            ws_missing.cell(row=r, column=6, value=mvz_info.get("code") or "")
+            r += 1
+
+        # Автофильтр + фиксация на листе «Без МВЗ»
+        ws_missing.freeze_panes = "A2"
+        ws_missing.auto_filter.ref = f"A1:F{max(r - 1, 1)}"
+
+        # Ширина колонок на листе «Без МВЗ»
+        for column in ws_missing.columns:
+            max_length = 0
+            column_letter = column[0].column_letter
+            for cell in column:
+                try:
+                    if cell.value is not None and len(str(cell.value)) > max_length:
+                        max_length = len(str(cell.value))
+                except Exception:
+                    pass
+            ws_missing.column_dimensions[column_letter].width = min(max_length + 2, 50)
+
+    # === 12. Сохраняем в буфер ===
     output = io.BytesIO()
     wb.save(output)
     output.seek(0)
 
-    # Формируем имя файла
     filename = f"inventory_session_{session_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
 
     return StreamingResponse(
         output,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f"attachment; filename={filename}"}
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
-
 
 # ИМПОРТ СЕССИЙ ИЗ EXCEL
 async def import_inventory_from_excel(

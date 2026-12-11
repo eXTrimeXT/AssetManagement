@@ -991,6 +991,96 @@ async def delete_inventorization_session(db: AsyncSession, session_id: int) -> O
     await db.commit()
     return obj
 
+
+async def _get_mvz_map_for_items(
+        items: List[InventorizationItem],
+        subject_to_inventory: Optional[bool] = None,
+) -> Dict[str, Dict[str, Optional[str]]]:
+    """
+    Для каждого item с material_id — запрашивает SAP и возвращает
+    {material_id: {"code": ..., "name": ..., "shortname": ...}}.
+
+    Кэширует по material_id, чтобы не дёргать SAP повторно
+    (в сессии могут быть дубли material_id — например, разные inventory_id).
+
+    subject_to_inventory: None — не фильтровать (ALL),
+                          True — только с галочкой (NOT_NULLS),
+                          False — только без галочки (NULLS).
+    """
+    from app.services.assets.asset_list_service import fetch_sap_materials
+
+    # Уникальные material_id (только непустые)
+    unique_material_ids = list({
+        str(item.material_id).strip()
+        for item in items
+        if item.material_id and str(item.material_id).strip()
+    })
+
+    mvz_map: Dict[str, Dict[str, Optional[str]]] = {}
+    if not unique_material_ids:
+        return mvz_map
+
+    # === Формируем SearchMode ===
+    if subject_to_inventory is None:
+        subject_mode = "ALL"
+    elif subject_to_inventory:
+        subject_mode = "NOT_NULLS"
+    else:
+        subject_mode = "NULLS"
+
+    logger.info(
+        f"[EXCEL EXPORT] Запрос МВЗ для {len(unique_material_ids)} "
+        f"уникальных material_id (subject_mode={subject_mode})"
+    )
+
+    # === Поштучно (SAP не поддерживает список material_id) ===
+    for idx, mat_id in enumerate(unique_material_ids, start=1):
+        try:
+            sap_response = await fetch_sap_materials(
+                offset=0,
+                page_size=10,
+                material_id=mat_id,
+                search_mode="ALL",
+                base_material_name_like=None,
+                inventory_number=None,
+                serial_number=None,
+                employee_id=None,
+                cost_center_code_from=None,
+                cost_center_code_from_search_mode="ALL",
+                cost_center_shortname_from=None,
+                cost_center_code=None,
+                cost_center_shortname=None,
+                material_class=None,
+                is_write_off_date="ALL",   # не фильтруем по списанию — нам нужны ВСЕ
+                subject_to_inventory=subject_mode,
+            )
+            if sap_response.get("success") and "response" in sap_response:
+                data = sap_response["response"].get("data") or []
+                if data:
+                    sap_item = data[0]   # ← первый (по material_id должен быть 1)
+                    mvz_map[mat_id] = {
+                        "code": sap_item.get("cost_center_code_from"),
+                        "name": sap_item.get("cost_center_name_from"),
+                        "shortname": sap_item.get("cost_center_shortname_from"),
+                    }
+                else:
+                    mvz_map[mat_id] = {"code": None, "name": None, "shortname": None}
+            else:
+                mvz_map[mat_id] = {"code": None, "name": None, "shortname": None}
+
+            # Логируем прогресс каждые 50 запросов
+            if idx % 50 == 0:
+                logger.info(f"[EXCEL EXPORT] МВЗ: обработано {idx}/{len(unique_material_ids)}")
+        except Exception as e:
+            logger.error(f"[EXCEL EXPORT] Ошибка SAP для material_id={mat_id}: {e}")
+            mvz_map[mat_id] = {"code": None, "name": None, "shortname": None}
+
+    logger.info(
+        f"[EXCEL EXPORT] МВЗ: получено {sum(1 for v in mvz_map.values() if v.get('code'))} "
+        f"из {len(unique_material_ids)}"
+    )
+    return mvz_map
+
 async def export_inventory_session_to_excel(
         db: AsyncSession,
         session_id: int
@@ -1013,6 +1103,12 @@ async def export_inventory_session_to_excel(
     total_assets = len(items)
     checked_assets = sum(1 for item in items if item.is_checked)
     dept_codes_str = session.department_codes if session.department_codes else "Не указаны"
+
+    # Получаем МВЗ по material_id
+    mvz_map = await _get_mvz_map_for_items(
+        items=items,
+        subject_to_inventory=session.subject_to_inventory,
+    )
 
     # Ru label for status
     ru_status = InventorizationStatus.get_ru_label(session.status)
@@ -1058,7 +1154,9 @@ async def export_inventory_session_to_excel(
         "Фактическое кол-во",
         "Проверено",
         "Проверил",
-        "Разница"
+        "Разница",
+        "МВЗ",
+        "Код МВЗ",
     ]
 
     start_row = 13  # начало таблицы
@@ -1093,6 +1191,16 @@ async def export_inventory_session_to_excel(
             ws.cell(row=idx, column=10, value=difference)
         else:
             ws.cell(row=idx, column=10, value="")
+
+        # МВЗ
+        mvz_info = mvz_map.get(str(item.material_id).strip(), {}) if item.material_id else {}
+        # Название МВЗ — приоритет shortname (аббревиатура, компактно), fallback name
+        mvz_display = mvz_info.get("shortname") or ""
+        mvz_display = mvz_info.get("name") or ""
+        mvz_code = mvz_info.get("code") or ""
+
+        ws.cell(row=idx, column=11, value=mvz_display)   # «МВЗ»
+        ws.cell(row=idx, column=12, value=mvz_code)      # «Код МВЗ»
 
     # Автоматическая ширина колонок
     for column in ws.columns:

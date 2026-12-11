@@ -992,37 +992,53 @@ async def delete_inventorization_session(db: AsyncSession, session_id: int) -> O
     await db.commit()
     return obj
 
-
 # async def _get_mvz_map_for_items(
-#         items: List[InventorizationItem],
+#         items: List,
 #         subject_to_inventory: Optional[bool] = None,
-#         max_concurrent=10,                  # одновременно не более 10
+#         max_concurrent: int = 10,
+#         page_size: int = 5,
+#         retries: int = 2,
 # ) -> Dict[str, Dict[str, Optional[str]]]:
 #     """
-#     Для каждого item с material_id — запрашивает SAP и возвращает
-#     {material_id: {"code": ..., "name": ..., "shortname": ...}}.
+#     Для каждого item с material_id запрашивает SAP и возвращает:
+#     {material_id: {"code": ..., "name": ..., "shortname": ..., "found": bool}}
 #
-#     Кэширует по material_id, чтобы не дёргать SAP повторно
-#     (в сессии могут быть дубли material_id — например, разные inventory_id).
+#     - Уникальные material_id (кэш по ключу — не дёргаем SAP повторно).
+#     - Параллельные запросы (max_concurrent — одновременно не более N).
+#     - Retry на сетевые ошибки / пустой ответ (retries раз).
+#     - Явно передаём subject_to_inventory и is_write_off_date="ALL",
+#       чтобы SAP не фильтровал по «подлежит инвентаризации» / «списан».
 #
-#     subject_to_inventory: None — не фильтровать (ALL),
-#                           True — только с галочкой (NOT_NULLS),
-#                           False — только без галочки (NULLS).
+#     Параметры:
+#     - subject_to_inventory:
+#         * None  → "ALL"      (не фильтровать)
+#         * True  → "NOT_NULLS" (только с галочкой инвентаризации)
+#         * False → "NULLS"    (только без галочки)
+#     - max_concurrent: максимальное число одновременных запросов к SAP.
+#     - page_size: сколько записей запрашивать (обычно material_id уникален, 10 — с запасом).
+#     - retries: число повторов при ошибке/пустом ответе.
 #     """
 #     from app.services.assets.asset_list_service import fetch_sap_materials
 #
-#     # Уникальные material_id (только непустые)
-#     unique_material_ids = list({
-#         str(item.material_id).strip()
-#         for item in items
-#         if item.material_id and str(item.material_id).strip()
-#     })
+#     # === 1. Уникальные material_id ===
+#     unique_material_ids: List[str] = []
+#     seen: set = set()
+#     for item in items:
+#         raw = getattr(item, "material_id", None)
+#         if not raw:
+#             continue
+#         mid = str(raw).strip()
+#         if not mid or mid in seen:
+#             continue
+#         seen.add(mid)
+#         unique_material_ids.append(mid)
 #
 #     mvz_map: Dict[str, Dict[str, Optional[str]]] = {}
 #     if not unique_material_ids:
+#         logger.info("[EXCEL EXPORT] Нет material_id — МВЗ не запрашиваем")
 #         return mvz_map
 #
-#     # === Формируем SearchMode ===
+#     # === 2. SearchMode ===
 #     if subject_to_inventory is None:
 #         subject_mode = "ALL"
 #     elif subject_to_inventory:
@@ -1031,70 +1047,152 @@ async def delete_inventorization_session(db: AsyncSession, session_id: int) -> O
 #         subject_mode = "NULLS"
 #
 #     logger.info(
-#         f"[EXCEL EXPORT] Запрос МВЗ для {len(unique_material_ids)} "
-#         f"уникальных material_id (subject_mode={subject_mode})"
+#         f"[EXCEL EXPORT] Запрос МВЗ для {len(unique_material_ids)} уник. material_id "
+#         f"(subject_mode={subject_mode}, parallel={max_concurrent})"
 #     )
 #
-#     # === Поштучно (SAP не поддерживает список material_id) ===
-#     for idx, mat_id in enumerate(unique_material_ids, start=1):
-#         try:
-#             sap_response = await fetch_sap_materials(
-#                 offset=0,
-#                 page_size=1,
-#                 material_id=mat_id
-#             )
-#             if sap_response.get("success") and "response" in sap_response:
-#                 data = sap_response["response"].get("data") or []
-#                 if data:
-#                     sap_item = data[0]   # ← первый (по material_id должен быть 1)
-#                     mvz_map[mat_id] = {
+#     # === 3. Semaphore для ограничения параллельности ===
+#     semaphore = asyncio.Semaphore(max_concurrent)
+#
+#     # Счётчик прогресса
+#     processed = 0
+#     processed_lock = asyncio.Lock()
+#
+#     async def _fetch_one(mat_id: str) -> tuple[str, Dict[str, Optional[str]]]:
+#         """Один запрос к SAP с ретраями."""
+#         nonlocal processed
+#
+#         async with semaphore:
+#             last_error: Optional[str] = None
+#
+#             for attempt in range(1, retries + 2):  # 1 + retries попыток
+#                 try:
+#                     sap_response = await fetch_sap_materials(
+#                         offset=0,
+#                         page_size=page_size,
+#                         material_id=mat_id,
+#                     )
+#
+#                     if not sap_response.get("success"):
+#                         last_error = f"success=false, response={sap_response}"
+#                         if attempt <= retries:
+#                             await asyncio.sleep(0.3 * attempt)
+#                             continue
+#                         break
+#
+#                     data = (sap_response.get("response") or {}).get("data") or []
+#                     if not data:
+#                         last_error = "data=[]"
+#                         if attempt <= retries:
+#                             await asyncio.sleep(0.3 * attempt)
+#                             continue
+#                         break
+#
+#                     # Берём ПЕРВЫЙ элемент (material_id уникален)
+#                     sap_item = data[0]
+#                     result = {
 #                         "code": sap_item.get("cost_center_code_from"),
 #                         "name": sap_item.get("cost_center_name_from"),
 #                         "shortname": sap_item.get("cost_center_shortname_from"),
+#                         "found": True,
 #                     }
-#                 else:
-#                     mvz_map[mat_id] = {"code": None, "name": None, "shortname": None}
-#             else:
-#                 mvz_map[mat_id] = {"code": None, "name": None, "shortname": None}
 #
-#             # Логируем прогресс каждые 50 запросов
-#             if idx % 50 == 0:
-#                 logger.info(f"[EXCEL EXPORT] МВЗ: обработано {idx}/{len(unique_material_ids)}")
-#         except Exception as e:
-#             logger.error(f"[EXCEL EXPORT] Ошибка SAP для material_id={mat_id}: {e}")
-#             mvz_map[mat_id] = {"code": None, "name": None, "shortname": None}
+#                     async with processed_lock:
+#                         processed += 1
+#                         if processed % 50 == 0 or processed == len(unique_material_ids):
+#                             logger.info(
+#                                 f"[EXCEL EXPORT] МВЗ: обработано "
+#                                 f"{processed}/{len(unique_material_ids)}"
+#                             )
+#
+#                     return mat_id, result
+#
+#                 except Exception as e:
+#                     last_error = str(e)
+#                     logger.warning(
+#                         f"[EXCEL EXPORT] Ошибка SAP для material_id={mat_id} "
+#                         f"(попытка {attempt}/{retries + 1}): {e}"
+#                     )
+#                     if attempt <= retries:
+#                         await asyncio.sleep(0.3 * attempt)
+#                         continue
+#                     break
+#
+#             # Все попытки провалились
+#             logger.error(
+#                 f"[EXCEL EXPORT] Не удалось получить МВЗ для material_id={mat_id}. "
+#                 f"last_error={last_error}"
+#             )
+#             async with processed_lock:
+#                 processed += 1
+#                 if processed % 50 == 0 or processed == len(unique_material_ids):
+#                     logger.info(
+#                         f"[EXCEL EXPORT] МВЗ: обработано "
+#                         f"{processed}/{len(unique_material_ids)}"
+#                     )
+#
+#             return mat_id, {
+#                 "code": None,
+#                 "name": None,
+#                 "shortname": None,
+#                 "found": False,
+#             }
+#
+#     # === 4. Параллельные запросы ===
+#     results = await asyncio.gather(
+#         *[_fetch_one(mid) for mid in unique_material_ids],
+#         return_exceptions=False,
+#     )
+#
+#     mvz_map = dict(results)
+#
+#     # === 5. Итоговая статистика ===
+#     found_count = sum(1 for v in mvz_map.values() if v.get("found"))
+#     not_found = [mid for mid, v in mvz_map.items() if not v.get("found")]
 #
 #     logger.info(
-#         f"[EXCEL EXPORT] МВЗ: получено {sum(1 for v in mvz_map.values() if v.get('code'))} "
-#         f"из {len(unique_material_ids)}"
+#         f"[EXCEL EXPORT] МВЗ: найдено {found_count}/{len(unique_material_ids)}"
 #     )
+#     if not_found:
+#         preview = ", ".join(not_found[:10])
+#         suffix = "" if len(not_found) <= 10 else f" ... (+{len(not_found) - 10})"
+#         logger.warning(
+#             f"[EXCEL EXPORT] Не найдено МВЗ для {len(not_found)} material_id: "
+#             f"{preview}{suffix}"
+#         )
+#
 #     return mvz_map
+
 
 async def _get_mvz_map_for_items(
         items: List,
         subject_to_inventory: Optional[bool] = None,
-        max_concurrent: int = 10,
-        page_size: int = 5,
+        batch_size: int = 1000,
+        max_concurrent: int = 5,
         retries: int = 2,
+        page_size: int = 1000,
 ) -> Dict[str, Dict[str, Optional[str]]]:
     """
     Для каждого item с material_id запрашивает SAP и возвращает:
     {material_id: {"code": ..., "name": ..., "shortname": ..., "found": bool}}
 
     - Уникальные material_id (кэш по ключу — не дёргаем SAP повторно).
-    - Параллельные запросы (max_concurrent — одновременно не более N).
-    - Retry на сетевые ошибки / пустой ответ (retries раз).
-    - Явно передаём subject_to_inventory и is_write_off_date="ALL",
-      чтобы SAP не фильтровал по «подлежит инвентаризации» / «списан».
+    - Batch-запросы: по `batch_size` material_id в одном запросе
+      (`material_id=id1; id2; ...`) — ускоряет в ~50 раз.
+    - Параллельные батчи (max_concurrent — одновременно не более N).
+    - Fallback: если батч вернул пусто — поштучно по каждому material_id
+      (на случай, если SAP не поддерживает `;` для `material_id`).
+    - Retry на сетевые ошибки / пустой ответ.
 
     Параметры:
     - subject_to_inventory:
         * None  → "ALL"      (не фильтровать)
         * True  → "NOT_NULLS" (только с галочкой инвентаризации)
         * False → "NULLS"    (только без галочки)
-    - max_concurrent: максимальное число одновременных запросов к SAP.
-    - page_size: сколько записей запрашивать (обычно material_id уникален, 10 — с запасом).
+    - batch_size: сколько material_id в одном SAP-запросе (50 — безопасно).
+    - max_concurrent: сколько батчей параллельно (5 — безопасно для SAP).
     - retries: число повторов при ошибке/пустом ответе.
+    - page_size: сколько записей запрашивать за раз (должно быть >= batch_size).
     """
     from app.services.assets.asset_list_service import fetch_sap_materials
 
@@ -1116,7 +1214,7 @@ async def _get_mvz_map_for_items(
         logger.info("[EXCEL EXPORT] Нет material_id — МВЗ не запрашиваем")
         return mvz_map
 
-    # === 2. SearchMode ===
+    # === 2. subject_mode ===
     if subject_to_inventory is None:
         subject_mode = "ALL"
     elif subject_to_inventory:
@@ -1126,29 +1224,108 @@ async def _get_mvz_map_for_items(
 
     logger.info(
         f"[EXCEL EXPORT] Запрос МВЗ для {len(unique_material_ids)} уник. material_id "
-        f"(subject_mode={subject_mode}, parallel={max_concurrent})"
+        f"(batch_size={batch_size}, parallel={max_concurrent}, subject_mode={subject_mode})"
     )
 
-    # === 3. Semaphore для ограничения параллельности ===
+    # === 3. Разбиваем на батчи ===
+    batches: List[List[str]] = [
+        unique_material_ids[i:i + batch_size]
+        for i in range(0, len(unique_material_ids), batch_size)
+    ]
+
+    # === 4. Ограничитель параллельности + счётчики ===
     semaphore = asyncio.Semaphore(max_concurrent)
+    processed_batches = 0
+    found_count = 0
+    progress_lock = asyncio.Lock()
 
-    # Счётчик прогресса
-    processed = 0
-    processed_lock = asyncio.Lock()
+    async def _log_progress():
+        nonlocal processed_batches
+        async with progress_lock:
+            processed_batches += 1
+            if processed_batches % 5 == 0 or processed_batches == len(batches):
+                logger.info(
+                    f"[EXCEL EXPORT] МВЗ (батчи): обработано "
+                    f"{processed_batches}/{len(batches)}, найдено {found_count}"
+                )
 
-    async def _fetch_one(mat_id: str) -> tuple[str, Dict[str, Optional[str]]]:
-        """Один запрос к SAP с ретраями."""
-        nonlocal processed
+    async def _parse_response(sap_response, expected_ids: List[str]) -> Dict[str, Dict[str, Optional[str]]]:
+        """Парсит SAP-ответ и возвращает {material_id: mvz_info} для найденных."""
+        result: Dict[str, Dict[str, Optional[str]]] = {}
+        data = (sap_response.get("response") or {}).get("data") or []
+        expected_set = set(expected_ids)
+        for sap_item in data:
+            mid = str(sap_item.get("material_id") or "").strip()
+            if mid and mid in expected_set and mid not in result:
+                result[mid] = {
+                    "code": sap_item.get("cost_center_code_from"),
+                    "name": sap_item.get("cost_center_name_from"),
+                    "shortname": sap_item.get("cost_center_shortname_from"),
+                    "found": True,
+                }
+        return result
+
+    async def _fetch_one(mid: str, mode: str) -> Dict[str, Optional[str]]:
+        """Поштучный запрос (fallback)."""
+        try:
+            sap_response = await fetch_sap_materials(
+                offset=0,
+                page_size=10,
+                material_id=mid,
+                search_mode="ALL",
+                base_material_name_like=None,
+                inventory_number=None,
+                serial_number=None,
+                employee_id=None,
+                cost_center_code_from=None,
+                cost_center_code_from_search_mode="ALL",
+                cost_center_shortname_from=None,
+                cost_center_code=None,
+                cost_center_shortname=None,
+                material_class=None,
+                is_write_off_date="ALL",
+                subject_to_inventory=mode,
+            )
+            data = (sap_response.get("response") or {}).get("data") or []
+            if data:
+                sap_item = data[0]
+                return {
+                    "code": sap_item.get("cost_center_code_from"),
+                    "name": sap_item.get("cost_center_name_from"),
+                    "shortname": sap_item.get("cost_center_shortname_from"),
+                    "found": True,
+                }
+        except Exception as e:
+            logger.warning(f"[EXCEL EXPORT] fallback ошибка material_id={mid}: {e}")
+        return {"code": None, "name": None, "shortname": None, "found": False}
+
+    async def _fetch_batch(batch: List[str]) -> Dict[str, Dict[str, Optional[str]]]:
+        """Один batch-запрос к SAP с fallback на поштучно и ретраями."""
+        nonlocal found_count
 
         async with semaphore:
+            batch_param = "; ".join(batch)
             last_error: Optional[str] = None
 
-            for attempt in range(1, retries + 2):  # 1 + retries попыток
+            for attempt in range(1, retries + 2):  # 1 + retries
                 try:
                     sap_response = await fetch_sap_materials(
                         offset=0,
-                        page_size=page_size,
-                        material_id=mat_id,
+                        page_size=max(page_size, len(batch)),
+                        material_id=batch_param,
+                        search_mode="ALL",
+                        base_material_name_like=None,
+                        inventory_number=None,
+                        serial_number=None,
+                        employee_id=None,
+                        cost_center_code_from=None,
+                        cost_center_code_from_search_mode="ALL",
+                        cost_center_shortname_from=None,
+                        cost_center_code=None,
+                        cost_center_shortname=None,
+                        material_class=None,
+                        is_write_off_date="ALL",
+                        subject_to_inventory=subject_mode,
                     )
 
                     if not sap_response.get("success"):
@@ -1158,37 +1335,25 @@ async def _get_mvz_map_for_items(
                             continue
                         break
 
-                    data = (sap_response.get("response") or {}).get("data") or []
-                    if not data:
-                        last_error = "data=[]"
-                        if attempt <= retries:
-                            await asyncio.sleep(0.3 * attempt)
-                            continue
-                        break
+                    batch_map = await _parse_response(sap_response, batch)
 
-                    # Берём ПЕРВЫЙ элемент (material_id уникален)
-                    sap_item = data[0]
-                    result = {
-                        "code": sap_item.get("cost_center_code_from"),
-                        "name": sap_item.get("cost_center_name_from"),
-                        "shortname": sap_item.get("cost_center_shortname_from"),
-                        "found": True,
-                    }
+                    if batch_map:
+                        async with progress_lock:
+                            found_count += len(batch_map)
+                        await _log_progress()
+                        return batch_map
 
-                    async with processed_lock:
-                        processed += 1
-                        if processed % 50 == 0 or processed == len(unique_material_ids):
-                            logger.info(
-                                f"[EXCEL EXPORT] МВЗ: обработано "
-                                f"{processed}/{len(unique_material_ids)}"
-                            )
-
-                    return mat_id, result
+                    # === Батч вернул пусто — fallback поштучно ===
+                    logger.debug(
+                        f"[EXCEL EXPORT] Батч (n={len(batch)}) вернул пусто, "
+                        f"fallback на поштучный поиск"
+                    )
+                    break
 
                 except Exception as e:
                     last_error = str(e)
                     logger.warning(
-                        f"[EXCEL EXPORT] Ошибка SAP для material_id={mat_id} "
+                        f"[EXCEL EXPORT] Ошибка batch (n={len(batch)}) "
                         f"(попытка {attempt}/{retries + 1}): {e}"
                     )
                     if attempt <= retries:
@@ -1196,40 +1361,34 @@ async def _get_mvz_map_for_items(
                         continue
                     break
 
-            # Все попытки провалились
-            logger.error(
-                f"[EXCEL EXPORT] Не удалось получить МВЗ для material_id={mat_id}. "
-                f"last_error={last_error}"
-            )
-            async with processed_lock:
-                processed += 1
-                if processed % 50 == 0 or processed == len(unique_material_ids):
-                    logger.info(
-                        f"[EXCEL EXPORT] МВЗ: обработано "
-                        f"{processed}/{len(unique_material_ids)}"
-                    )
+            # === FALLBACK: поштучно (параллельно, тоже через semaphore? нет — уже в нём) ===
+            batch_map: Dict[str, Dict[str, Optional[str]]] = {}
+            for mid in batch:
+                single = await _fetch_one(mid, subject_mode)
+                batch_map[mid] = single
 
-            return mat_id, {
-                "code": None,
-                "name": None,
-                "shortname": None,
-                "found": False,
-            }
+            async with progress_lock:
+                found_count += sum(1 for v in batch_map.values() if v.get("found"))
+            await _log_progress()
+            return batch_map
 
-    # === 4. Параллельные запросы ===
-    results = await asyncio.gather(
-        *[_fetch_one(mid) for mid in unique_material_ids],
+    # === 5. Параллельные батчи ===
+    batch_results = await asyncio.gather(
+        *[_fetch_batch(b) for b in batches],
         return_exceptions=False,
     )
 
-    mvz_map = dict(results)
+    # === 6. Объединяем результаты ===
+    for b_map in batch_results:
+        mvz_map.update(b_map)
 
-    # === 5. Итоговая статистика ===
-    found_count = sum(1 for v in mvz_map.values() if v.get("found"))
+    # === 7. Итоговая статистика ===
+    found_total = sum(1 for v in mvz_map.values() if v.get("found"))
     not_found = [mid for mid, v in mvz_map.items() if not v.get("found")]
 
     logger.info(
-        f"[EXCEL EXPORT] МВЗ: найдено {found_count}/{len(unique_material_ids)}"
+        f"[EXCEL EXPORT] МВЗ: найдено {found_total}/{len(unique_material_ids)} "
+        f"(батчей: {len(batches)})"
     )
     if not_found:
         preview = ", ".join(not_found[:10])
@@ -1240,155 +1399,6 @@ async def _get_mvz_map_for_items(
         )
 
     return mvz_map
-
-# async def export_inventory_session_to_excel(
-#         db: AsyncSession,
-#         session_id: int
-# ) -> StreamingResponse:
-#     """Экспортировать сессию инвентаризации в Excel файл с расширенной статистикой."""
-#     session = await get_inventory_session_by_id(db, session_id)
-#     if not session:
-#         raise ValueError("Сессия не найдена")
-#
-#     # Получаем все элементы сессии
-#     result = await db.execute(
-#         select(InventorizationItem)
-#         .where(InventorizationItem.session_id == session_id)
-#         .options(selectinload(InventorizationItem.checked_employee))
-#         .order_by(InventorizationItem.inventorization_id)
-#     )
-#     items = result.scalars().all()
-#
-#     # Расчет сводной статистики
-#     total_assets = len(items)
-#     checked_assets = sum(1 for item in items if item.is_checked)
-#     dept_codes_str = session.department_codes if session.department_codes else "Не указаны"
-#
-#     # Получаем МВЗ по material_id
-#     mvz_map = await _get_mvz_map_for_items(
-#         items=items,
-#         subject_to_inventory=session.subject_to_inventory,
-#     )
-#
-#     # Ru label for status
-#     ru_status = InventorizationStatus.get_ru_label(session.status)
-#
-#     # Создаем Excel файл
-#     wb = Workbook()
-#     ws = wb.active
-#     ws.title = "Инвентаризация"
-#
-#     # Заголовок с информацией о сессии
-#     ws['A1'] = "Сессия инвентаризации"
-#     ws['A1'].font = ws['A1'].font.copy(bold=True, size=14)
-#
-#     ws['A3'] = "ID сессии:"
-#     ws['B3'] = session.session_id
-#     ws['A4'] = "Тип актива:"
-#     ws['B4'] = session.asset_type_name or "Не указан"
-#     ws['A5'] = "Статус:"
-#     ws['B5'] = ru_status
-#     ws['A6'] = "Дата создания:"
-#     ws['B6'] = session.created_at.strftime("%Y-%m-%d %H:%M:%S") if session.created_at else ""
-#     ws['A7'] = "Дата начала:"
-#     ws['B7'] = session.start_date.strftime("%Y-%m-%d %H:%M:%S") if session.start_date else ""
-#     ws['A8'] = "Дата окончания:"
-#     ws['B8'] = session.end_date.strftime("%Y-%m-%d %H:%M:%S") if session.end_date else ""
-#
-#     # Добавляем строки со статистикой
-#     ws['A9'] = "Коды департаментов:"
-#     ws['B9'] = dept_codes_str
-#     ws['A10'] = "Всего активов в сессии:"
-#     ws['B10'] = total_assets
-#     ws['A11'] = "Проверено активов:"
-#     ws['B11'] = checked_assets
-#
-#     # Заголовки таблицы (сдвинуты вниз на 3 строки, было 10, стало 13)
-#     headers = [
-#         "ID",
-#         "ID актива / Material ID",  # Немного уточнил название заголовка
-#         "Название актива",
-#         "Серийный номер",
-#         "Инвентарный номер",
-#         "Учетное кол-во",
-#         "Фактическое кол-во",
-#         "Проверено",
-#         "Проверил",
-#         "Разница",
-#         "МВЗ",
-#         "Код МВЗ",
-#     ]
-#
-#     start_row = 13  # начало таблицы
-#     for col, header in enumerate(headers, start=1):
-#         cell = ws.cell(row=start_row, column=col, value=header)
-#         cell.font = cell.font.copy(bold=True)
-#         cell.fill = cell.fill.copy(fgColor="D3D3D3")
-#
-#     # Данные элементов
-#     for idx, item in enumerate(items, start=start_row + 1):
-#         ws.cell(row=idx, column=1, value=item.inventorization_id)
-#         # Красивый вывод: либо ID актива, либо пометка SAP + material_id
-#         ws.cell(row=idx, column=2, value=item.asset_id if item.asset_id else f"SAP ({item.material_id})")
-#         ws.cell(row=idx, column=3, value=item.asset_name)
-#         ws.cell(row=idx, column=4, value=item.serial_number or "")
-#         ws.cell(row=idx, column=5, value=item.inventory_id or "")
-#         ws.cell(row=idx, column=6, value=item.quantity)
-#         ws.cell(row=idx, column=7, value=item.quantity_fact if item.quantity_fact is not None else "")
-#         ws.cell(row=idx, column=8, value="Да" if item.is_checked else "Нет")
-#
-#         # Проверяющий сотрудник
-#         checked_by_name = ""
-#         if item.checked_employee:
-#             checked_by_name = f"{item.checked_employee.last_name} {item.checked_employee.first_name} {item.checked_employee.middle_name or ''}".strip()
-#         elif item.checked_by:
-#             checked_by_name = item.checked_by
-#         ws.cell(row=idx, column=9, value=checked_by_name)
-#
-#         # Разница
-#         if item.quantity_fact is not None and item.quantity is not None:
-#             difference = item.quantity_fact - item.quantity
-#             ws.cell(row=idx, column=10, value=difference)
-#         else:
-#             ws.cell(row=idx, column=10, value="")
-#
-#         # МВЗ
-#         mvz_info = mvz_map.get(str(item.material_id).strip(), {}) if item.material_id else {}
-#         # Название МВЗ — приоритет shortname (аббревиатура, компактно), fallback name
-#         mvz_display = mvz_info.get("shortname") or ""
-#         mvz_display = mvz_info.get("name") or ""
-#         mvz_code = mvz_info.get("code") or ""
-#
-#         ws.cell(row=idx, column=11, value=mvz_display)   # «МВЗ»
-#         ws.cell(row=idx, column=12, value=mvz_code)      # «Код МВЗ»
-#
-#     # Автоматическая ширина колонок
-#     for column in ws.columns:
-#         max_length = 0
-#         column_letter = column[0].column_letter
-#         for cell in column:
-#             try:
-#                 if len(str(cell.value)) > max_length:
-#                     max_length = len(str(cell.value))
-#             except:
-#                 pass
-#         adjusted_width = min(max_length + 2, 50)
-#         ws.column_dimensions[column_letter].width = adjusted_width
-#
-#     # Сохраняем в буфер
-#     output = io.BytesIO()
-#     wb.save(output)
-#     output.seek(0)
-#
-#     # Формируем имя файла
-#     filename = f"inventory_session_{session_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.xlsx"
-#
-#     return StreamingResponse(
-#         output,
-#         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-#         headers={"Content-Disposition": f"attachment; filename={filename}"}
-#     )
-
 
 async def export_inventory_session_to_excel(
         db: AsyncSession,

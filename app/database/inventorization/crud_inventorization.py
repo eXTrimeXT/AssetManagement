@@ -435,7 +435,7 @@ async def _create_single_inventory_session(
         try:
             sap_cost_center_code_from = department_code.replace(',', ';') if department_code else None
             # ВАЖНО: все классы через ';' — SAP вернёт только их
-            sap_material_class_param = "; ".join(material_classes) if material_classes else None
+            sap_material_class_param = ";".join(material_classes) if material_classes else None
 
             all_sap_items: List[dict] = []
             offset = 0
@@ -1272,19 +1272,6 @@ async def _get_mvz_map_for_items(
                 offset=0,
                 page_size=10,
                 material_id=mid,
-                search_mode="ALL",
-                base_material_name_like=None,
-                inventory_number=None,
-                serial_number=None,
-                employee_id=None,
-                cost_center_code_from=None,
-                cost_center_code_from_search_mode="ALL",
-                cost_center_shortname_from=None,
-                cost_center_code=None,
-                cost_center_shortname=None,
-                material_class=None,
-                is_write_off_date="ALL",
-                subject_to_inventory=mode,
             )
             data = (sap_response.get("response") or {}).get("data") or []
             if data:
@@ -1304,7 +1291,7 @@ async def _get_mvz_map_for_items(
         nonlocal found_count
 
         async with semaphore:
-            batch_param = "; ".join(batch)
+            batch_param = ";".join(batch)
             last_error: Optional[str] = None
 
             for attempt in range(1, retries + 2):  # 1 + retries
@@ -1313,19 +1300,6 @@ async def _get_mvz_map_for_items(
                         offset=0,
                         page_size=max(page_size, len(batch)),
                         material_id=batch_param,
-                        search_mode="ALL",
-                        base_material_name_like=None,
-                        inventory_number=None,
-                        serial_number=None,
-                        employee_id=None,
-                        cost_center_code_from=None,
-                        cost_center_code_from_search_mode="ALL",
-                        cost_center_shortname_from=None,
-                        cost_center_code=None,
-                        cost_center_shortname=None,
-                        material_class=None,
-                        is_write_off_date="ALL",
-                        subject_to_inventory=subject_mode,
                     )
 
                     if not sap_response.get("success"):
@@ -1984,7 +1958,7 @@ async def _fetch_sap_assets_by_inventory_numbers(
         batch = asset_nums[i:i + BATCH_SIZE]
         found_in_batch: set[str] = set()   # ← локально на батч
 
-        batch_param = "; ".join(batch)
+        batch_param = ";".join(batch)
         try:
             sap_response = await fetch_sap_materials(
                 offset=0, page_size=1000, material_id=None, search_mode="ALL",

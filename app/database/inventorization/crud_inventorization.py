@@ -380,13 +380,16 @@ async def get_inventory_items_by_session_id(
     conditions = [InventorizationItem.session_id == session_id]
 
     if material_id:
-        conditions.append(InventorizationItem.material_id == material_id)
+        # conditions.append(InventorizationItem.material_id == material_id)
+        conditions.append(InventorizationItem.material_id.ilike(f"%{material_id}%"))
     if name:
         conditions.append(InventorizationItem.asset_name.ilike(f"%{name}%"))
     if serial_number:
-        conditions.append(InventorizationItem.serial_number == serial_number)
+        # conditions.append(InventorizationItem.serial_number == serial_number)
+        conditions.append(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
     if inventory_id:
-        conditions.append(InventorizationItem.inventory_id == inventory_id)
+        # conditions.append(InventorizationItem.inventory_id == inventory_id)
+        conditions.append(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
 
     if is_checked == "checked":
         conditions.append(InventorizationItem.is_checked == True)

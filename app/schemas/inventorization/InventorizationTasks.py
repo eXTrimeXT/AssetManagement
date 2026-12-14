@@ -38,8 +38,8 @@ class InventorizationTaskParameters(BaseModel):
     - asset_types / departments / material_classes — обогащённые (с именами)
     """
     # === RAW (как в БД) ===
-    asset_type_ids_raw: Optional[List[int]] = None
-    department_codes_raw: Optional[List[str]] = None
+    asset_type_ids: Optional[List[int]] = None
+    department_codes: Optional[List[str]] = None
     material_classes_raw: Optional[List[str]] = None
 
     # === ОБОГАЩЁННЫЕ ===

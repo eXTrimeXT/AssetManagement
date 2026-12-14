@@ -48,6 +48,13 @@ class MaterialClassItem(BaseModel):
     shortname: Optional[str] = None   # = material_class_short
     display: Optional[str] = None     # name или code
 
+class AssetTypeItem(BaseModel):
+    id: Optional[int] = None
+    code: str                         # ID как строка
+    name: Optional[str] = None
+    name_en: Optional[str] = None
+    display: Optional[str] = None     # name или code
+
 class InventorizationSessionResponse(BaseModel):
     session_id: Optional[int] = None
     asset_type_id: Optional[int] = None
@@ -67,6 +74,11 @@ class InventorizationSessionResponse(BaseModel):
     material_classes: Optional[List[MaterialClassItem]] = None
     material_classes_count: Optional[int] = None
     material_class_display: Optional[str] = None
+
+    # === НОВОЕ: полный список типов ===
+    asset_types: Optional[List[AssetTypeItem]] = None
+    asset_types_count: Optional[int] = None
+    asset_type_display: Optional[str] = None  # готовая строка для UI
 
     asset_type_display_name: Optional[str] = None
     asset_type_name: Optional[str] = None

@@ -29,6 +29,7 @@ class InventorizationSession(Base):
     session_id = Column(Integer, primary_key=True, index=True)
     asset_type_id = Column(Integer, ForeignKey("asset_types.asset_type_id"), nullable=True)
     department_codes = Column(String(), nullable=True)
+    asset_type_ids = Column(String(), nullable=True)  # "1,2,3,4"
 
     # === НОВЫЕ ОТДЕЛЬНЫЕ СТОЛБЦЫ ===
     department_name = Column(String(), nullable=True)           # Название департамента

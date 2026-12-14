@@ -218,6 +218,34 @@ async def get_inventory_sessions_list(
                 "shortname": mc.material_class_short,
             }
 
+    # === НОВОЕ: Загружаем ТИПЫ АКТИВОВ одним запросом ===
+    all_type_ids: set[int] = set()
+    for row in rows:
+        session = row[0]
+        # из нового поля asset_type_ids (",".join)
+        if session.asset_type_ids:
+            for tid in session.asset_type_ids.split(","):
+                tid = tid.strip()
+                if tid:
+                    try:
+                        all_type_ids.add(int(tid))
+                    except ValueError:
+                        pass
+        # fallback: если поле пустое, но есть asset_type_id (одно)
+        elif session.asset_type_id is not None:
+            all_type_ids.add(session.asset_type_id)
+
+    asset_types_map: Dict[int, dict] = {}
+    if all_type_ids:
+        at_result = await db.execute(
+            select(AssetType).where(AssetType.asset_type_id.in_(all_type_ids))
+        )
+        for at in at_result.scalars().all():
+            asset_types_map[at.asset_type_id] = {
+                "name": at.name,
+                "name_en": at.en_name,
+            }
+
     status_map = {
         "pending": "Ожидает начала",
         "in_progress": "В работе",
@@ -258,6 +286,30 @@ async def get_inventory_sessions_list(
                     "display": info.get("name") or info.get("shortname") or c,
                 })
 
+        # === НОВОЕ: Список типов активов ===
+        asset_types_list: List[dict] = []
+        type_ids_raw = session.asset_type_ids
+        if not type_ids_raw and session.asset_type_id is not None:
+            type_ids_raw = str(session.asset_type_id)
+
+        if type_ids_raw:
+            for tid_str in type_ids_raw.split(","):
+                tid_str = tid_str.strip()
+                if not tid_str:
+                    continue
+                try:
+                    tid_int = int(tid_str)
+                except ValueError:
+                    continue
+                info = asset_types_map.get(tid_int, {})
+                asset_types_list.append({
+                    "id": tid_int,
+                    "code": tid_str,
+                    "name": info.get("name"),
+                    "name_en": info.get("name_en"),
+                    "display": info.get("name") or info.get("name_en") or tid_str,
+                })
+
         sessions_data.append({
             "session_id": session.session_id,
             "asset_type_id": session.asset_type_id,
@@ -267,6 +319,9 @@ async def get_inventory_sessions_list(
             "department_name": session.department_name,
             "department_shortname": session.department_shortname,
 
+            # === НОВОЕ: полный список ===
+            "departments": departments_list,
+
             # === НОВОЕ ===
             "material_classes": material_classes_list,
             "material_classes_count": len(material_classes_list),
@@ -274,8 +329,12 @@ async def get_inventory_sessions_list(
                 (m.get("name") or m.get("code")) for m in material_classes_list
             ) if material_classes_list else None,
 
-            # === НОВОЕ: полный список ===
-            "departments": departments_list,
+            # === НОВОЕ ===
+            "asset_types": asset_types_list,
+            "asset_types_count": len(asset_types_list),
+            "asset_type_display": ", ".join(
+                t.get("display") or t.get("code") for t in asset_types_list
+            ) if asset_types_list else None,
 
             "material_class_name": session.material_class_name,
             "material_class_code": session.material_class_code,
@@ -435,6 +494,7 @@ async def _create_single_inventory_session(
     material_class_code_value: Optional[str] = None
     asset_type_display_name_value: Optional[str] = None
     asset_type_en_name = "combined_or_none"
+    asset_type_ids_value: Optional[str] = None  # ← НОВОЕ
 
     if department_code:
         sap_department_result = await db.execute(
@@ -463,6 +523,9 @@ async def _create_single_inventory_session(
             material_class_name_value = None
 
     if asset_type_ids:
+        # Все ID через запятую
+        asset_type_ids_value = ",".join(str(at_id) for at_id in asset_type_ids)
+
         if len(asset_type_ids) == 1:
             at_result = await db.execute(
                 select(AssetType).where(AssetType.asset_type_id == asset_type_ids[0])
@@ -472,6 +535,7 @@ async def _create_single_inventory_session(
                 asset_type_display_name_value = at.name
                 asset_type_en_name = at.en_name or "unknown_type"
         else:
+            # Несколько типов — display name "Типов: N"
             asset_type_display_name_value = f"Типов: {len(asset_type_ids)}"
             asset_type_en_name = "combined"
 
@@ -629,6 +693,7 @@ async def _create_single_inventory_session(
 
     session = InventorizationSession(
         asset_type_id=session_asset_type_id,
+        asset_type_ids=asset_type_ids_value,
         department_codes=department_code,
         department_name=department_name_value,
         department_shortname=department_shortname_value,

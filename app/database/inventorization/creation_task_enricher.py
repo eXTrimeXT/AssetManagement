@@ -24,7 +24,7 @@ from app.schemas.inventorization.InventorizationTasks import (
     TaskMaterialClassItem,
     InventorizationCreationTaskResponse,
 )
-from models.inventorization.InventoryCreationTask import InventoryCreationTask
+from app.models.inventorization.InventoryCreationTask import InventoryCreationTask
 
 logger = logging.getLogger(__name__)
 

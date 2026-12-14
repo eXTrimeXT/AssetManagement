@@ -43,9 +43,9 @@ class InventorizationSession(Base):
     asset_type_en_name = Column(String(), nullable=True)
 
     status = Column(String(50), default=InventorizationStatus.PENDING)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    start_date = Column(DateTime(timezone=True), nullable=True)
-    end_date = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(), server_default=func.now())
+    start_date = Column(DateTime(), nullable=True)
+    end_date = Column(DateTime(), nullable=True)
     created_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True)
     created_by_role = Column(String(), nullable=True)  # роль создателя сессии
     closed_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True)

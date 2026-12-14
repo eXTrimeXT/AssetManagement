@@ -42,6 +42,11 @@ class DepartmentItem(BaseModel):
     name: Optional[str] = None
     shortname: Optional[str] = None
 
+class MaterialClassItem(BaseModel):
+    code: str
+    name: Optional[str] = None
+    shortname: Optional[str] = None   # = material_class_short
+    display: Optional[str] = None     # name или code
 
 class InventorizationSessionResponse(BaseModel):
     session_id: Optional[int] = None
@@ -57,8 +62,13 @@ class InventorizationSessionResponse(BaseModel):
 
     material_class_name: Optional[str] = None
     material_class_code: Optional[str] = None
-    asset_type_display_name: Optional[str] = None
 
+    # === НОВОЕ: полный список классов ===
+    material_classes: Optional[List[MaterialClassItem]] = None
+    material_classes_count: Optional[int] = None
+    material_class_display: Optional[str] = None
+
+    asset_type_display_name: Optional[str] = None
     asset_type_name: Optional[str] = None
     asset_type_en_name: Optional[str] = None
 

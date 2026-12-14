@@ -196,6 +196,28 @@ async def get_inventory_sessions_list(
                 "shortname": dept.department_shortname,
             }
 
+    # === НОВОЕ: Загружаем классы материалов ОДНИМ запросом ===
+    all_class_codes: set[str] = set()
+    for row in rows:
+        session = row[0]
+        if session.material_class_code:
+            # В БД код может быть: "R1001000" или "R1001000,R1004000,..."
+            for code in session.material_class_code.split(","):
+                c = code.strip()
+                if c:
+                    all_class_codes.add(c)
+
+    material_classes_map: Dict[str, dict] = {}
+    if all_class_codes:
+        mc_result = await db.execute(
+            select(SapMaterialClass).where(SapMaterialClass.material_class.in_(all_class_codes))
+        )
+        for mc in mc_result.scalars().all():
+            material_classes_map[mc.material_class] = {
+                "name": mc.material_class_name,
+                "shortname": mc.material_class_short,
+            }
+
     status_map = {
         "pending": "Ожидает начала",
         "in_progress": "В работе",
@@ -221,6 +243,21 @@ async def get_inventory_sessions_list(
                     "shortname": info.get("shortname"),
                 })
 
+        # === НОВОЕ: Список классов материалов ===
+        material_classes_list: List[dict] = []
+        if session.material_class_code:
+            for code in session.material_class_code.split(","):
+                c = code.strip()
+                if not c:
+                    continue
+                info = material_classes_map.get(c, {})
+                material_classes_list.append({
+                    "code": c,
+                    "name": info.get("name"),
+                    "shortname": info.get("shortname"),
+                    "display": info.get("name") or info.get("shortname") or c,
+                })
+
         sessions_data.append({
             "session_id": session.session_id,
             "asset_type_id": session.asset_type_id,
@@ -229,6 +266,13 @@ async def get_inventory_sessions_list(
             "department_codes": session.department_codes,
             "department_name": session.department_name,
             "department_shortname": session.department_shortname,
+
+            # === НОВОЕ ===
+            "material_classes": material_classes_list,
+            "material_classes_count": len(material_classes_list),
+            "material_class_display": ", ".join(
+                (m.get("name") or m.get("code")) for m in material_classes_list
+            ) if material_classes_list else None,
 
             # === НОВОЕ: полный список ===
             "departments": departments_list,

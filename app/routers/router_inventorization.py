@@ -39,11 +39,12 @@ from app.database.inventorization.crud_inventorization import (
     update_inventory_item_note,
     migrate_asset_type_name_to_separate_columns
 )
+from app.database.inventorization.creation_task_enricher import build_creation_task_response, build_creation_tasks_list_response
 from app.services.auth.auth_service import require_authorized_user, get_token_from_request
-from app.schemas.PaginationResponse import PaginatedResponse
 from app.services.auth.permission_checker import require_capability, Capability, resolve_cost_center_filter, _get_user_role, Role
 from app.scheduler.scheduler import async_scheduler
 from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job, import_inventory_from_excel_job
+from app.schemas.PaginationResponse import PaginatedResponse
 from app.models.inventorization.Inventorization import InventorizationStatus
 
 router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inventorization"])
@@ -388,38 +389,17 @@ async def get_creation_task_status(
         task_id: str,
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
-        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY)),
 ):
     task = await get_inventory_creation_task(db, task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
 
-    # Проверяем, что пользователь имеет доступ к этой задаче
+    # проверка доступа (можно оставить как было)
     if task.employee_id and task.employee_id != current_user.employee_id:
-        # Администраторы могут видеть все задачи, остальные — только свои
-        # Если нужна строгая проверка, раскомментируйте:
-        # raise HTTPException(status_code=403, detail="Нет доступа к этой задаче")
-        pass
+        pass  # admin can see all
 
-    progress_percent = 0.0
-    if task.total_sessions_to_create and task.total_sessions_to_create > 0:
-        processed = (task.created_sessions_count or 0) + (task.empty_sessions_count or 0)
-        progress_percent = round((processed / task.total_sessions_to_create) * 100, 2)
-
-    return {
-        "task_id": task.task_id,
-        "employee_id": task.employee_id,
-        "status": task.status,
-        "total_sessions_to_create": task.total_sessions_to_create,
-        "created_sessions_count": task.created_sessions_count or 0,
-        "empty_sessions_count": task.empty_sessions_count or 0,
-        "progress_percent": progress_percent,
-        "created_session_ids": task.created_session_ids or [],
-        "error_message": task.error_message,
-        "parameters": task.parameters,
-        "created_at": task.created_at.isoformat() if task.created_at else None,
-        "updated_at": task.updated_at.isoformat() if task.updated_at else None,
-    }
+    return await build_creation_task_response(db, task)
 
 
 @router_inventorization.get(
@@ -427,11 +407,11 @@ async def get_creation_task_status(
     summary="Получить список последних задач создания инвентаризации текущего пользователя",
 )
 async def get_latest_creation_task(
-        limit: int = Query(10, ge=1, le=100, description="Максимальное количество задач в ответе"),
-        is_completed: Optional[bool] = Query(True, description="Показывать задачи со статусом Completed ?"),
+        limit: int = Query(10, ge=1, le=100),
+        is_completed: Optional[bool] = Query(True),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
-        _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
+        _cap=Depends(require_capability(Capability.VIEW_INVENTORY)),
 ):
     tasks = await get_latest_task_by_employee(
         db=db,
@@ -443,29 +423,7 @@ async def get_latest_creation_task(
     if not tasks:
         raise HTTPException(status_code=404, detail="Задачи не найдены")
 
-    result = []
-    for task in tasks:
-        progress_percent = 0.0
-        if task.total_sessions_to_create and task.total_sessions_to_create > 0:
-            processed = (task.created_sessions_count or 0) + (task.empty_sessions_count or 0)
-            progress_percent = round((processed / task.total_sessions_to_create) * 100, 2)
-
-        result.append({
-            "task_id": task.task_id,
-            "employee_id": task.employee_id,
-            "status": task.status,
-            "total_sessions_to_create": task.total_sessions_to_create,
-            "created_sessions_count": task.created_sessions_count or 0,
-            "empty_sessions_count": task.empty_sessions_count or 0,
-            "progress_percent": progress_percent,
-            "created_session_ids": task.created_session_ids or [],
-            "error_message": task.error_message,
-            "parameters": task.parameters,
-            "created_at": task.created_at.isoformat() if task.created_at else None,
-            "updated_at": task.updated_at.isoformat() if task.updated_at else None,
-        })
-
-    return result
+    return await build_creation_tasks_list_response(db, tasks)
 
 
 # Проведение инвентаризации (VIEWER [x], ASSET_RESPONSIBLE [x], ASSETS_MANAGER/ADMIN/INVENTORY_COMMISSION [+] )

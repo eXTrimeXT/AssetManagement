@@ -37,19 +37,50 @@ class InventorizationItemResponse(BaseModel):
 class UpdateItemNoteRequest(BaseModel):
     note: Optional[str] = None
 
+class DepartmentItem(BaseModel):
+    code: str
+    name: Optional[str] = None
+    shortname: Optional[str] = None
+
+class MaterialClassItem(BaseModel):
+    code: str
+    name: Optional[str] = None
+    shortname: Optional[str] = None   # = material_class_short
+    display: Optional[str] = None     # name или code
+
+class AssetTypeItem(BaseModel):
+    id: Optional[int] = None
+    code: str                         # ID как строка
+    name: Optional[str] = None
+    name_en: Optional[str] = None
+    display: Optional[str] = None     # name или code
+
 class InventorizationSessionResponse(BaseModel):
     session_id: Optional[int] = None
     asset_type_id: Optional[int] = None
-    department_codes: Optional[str] = None
 
-    # Новые отдельные поля
-    department_name: Optional[str] = None
-    department_shortname: Optional[str] = None
+    # === СТАРЫЕ ПОЛЯ (для обратной совместимости) ===
+    department_codes: Optional[str] = None       # "RU01450099,RU01450002,..."
+    department_name: Optional[str] = None        # только первый (для обратной совместимости)
+    department_shortname: Optional[str] = None   # только первый
+
+    # === НОВОЕ: ПОЛНЫЙ СПИСОК ДЕПАРТАМЕНТОВ ===
+    departments: Optional[List[DepartmentItem]] = None
+
     material_class_name: Optional[str] = None
     material_class_code: Optional[str] = None
-    asset_type_display_name: Optional[str] = None
 
-    # Старое поле (для обратной совместимости)
+    # === НОВОЕ: полный список классов ===
+    material_classes: Optional[List[MaterialClassItem]] = None
+    material_classes_count: Optional[int] = None
+    material_class_display: Optional[str] = None
+
+    # === НОВОЕ: полный список типов ===
+    asset_types: Optional[List[AssetTypeItem]] = None
+    asset_types_count: Optional[int] = None
+    asset_type_display: Optional[str] = None  # готовая строка для UI
+
+    asset_type_display_name: Optional[str] = None
     asset_type_name: Optional[str] = None
     asset_type_en_name: Optional[str] = None
 

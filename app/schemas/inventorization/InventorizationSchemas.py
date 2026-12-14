@@ -37,19 +37,28 @@ class InventorizationItemResponse(BaseModel):
 class UpdateItemNoteRequest(BaseModel):
     note: Optional[str] = None
 
+class DepartmentItem(BaseModel):
+    code: str
+    name: Optional[str] = None
+    shortname: Optional[str] = None
+
+
 class InventorizationSessionResponse(BaseModel):
     session_id: Optional[int] = None
     asset_type_id: Optional[int] = None
-    department_codes: Optional[str] = None
 
-    # Новые отдельные поля
-    department_name: Optional[str] = None
-    department_shortname: Optional[str] = None
+    # === СТАРЫЕ ПОЛЯ (для обратной совместимости) ===
+    department_codes: Optional[str] = None       # "RU01450099,RU01450002,..."
+    department_name: Optional[str] = None        # только первый (для обратной совместимости)
+    department_shortname: Optional[str] = None   # только первый
+
+    # === НОВОЕ: ПОЛНЫЙ СПИСОК ДЕПАРТАМЕНТОВ ===
+    departments: Optional[List[DepartmentItem]] = None
+
     material_class_name: Optional[str] = None
     material_class_code: Optional[str] = None
     asset_type_display_name: Optional[str] = None
 
-    # Старое поле (для обратной совместимости)
     asset_type_name: Optional[str] = None
     asset_type_en_name: Optional[str] = None
 

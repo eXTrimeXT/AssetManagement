@@ -374,22 +374,29 @@ async def get_inventory_items_by_session_id(
         serial_number: Optional[str] = None,
         inventory_id: Optional[str] = None,
         is_checked: Optional[str] = None,
+        is_hard_search: Optional[bool] = True
 ) -> Tuple[Sequence[InventorizationItem], int]:
     """Получить элементы сессии инвентаризации с пагинацией. Возвращает (items, total_count)"""
 
     conditions = [InventorizationItem.session_id == session_id]
 
     if material_id:
-        # conditions.append(InventorizationItem.material_id == material_id)
-        conditions.append(InventorizationItem.material_id.ilike(f"%{material_id}%"))
+        if is_hard_search:
+            conditions.append(InventorizationItem.material_id == material_id)
+        else:
+            conditions.append(InventorizationItem.material_id.ilike(f"%{material_id}%"))
     if name:
         conditions.append(InventorizationItem.asset_name.ilike(f"%{name}%"))
     if serial_number:
-        # conditions.append(InventorizationItem.serial_number == serial_number)
-        conditions.append(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
+        if is_hard_search:
+            conditions.append(InventorizationItem.serial_number == serial_number)
+        else:
+            conditions.append(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
     if inventory_id:
-        # conditions.append(InventorizationItem.inventory_id == inventory_id)
-        conditions.append(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
+        if is_hard_search:
+            conditions.append(InventorizationItem.inventory_id == inventory_id)
+        else:
+            conditions.append(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
 
     if is_checked == "checked":
         conditions.append(InventorizationItem.is_checked == True)

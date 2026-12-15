@@ -206,6 +206,7 @@ async def get_session_items(
         serial_number: Optional[str] = Query(None, description="Поиск по серийному номеру"),
         inventory_id: Optional[str] = Query(None, description="Поиск по инвентарному номеру"),
         is_checked: Optional[Literal["all", "checked", "not_checked"]] = Query("all", description="Фильтр по проверенным активам"),
+        is_hard_search: Optional[bool] = Query(False, description="Поиск по ilike или жесткий поиск. По умолчанию поиск по ilike"),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
@@ -219,7 +220,8 @@ async def get_session_items(
         name=name,
         serial_number=serial_number,
         inventory_id=inventory_id,
-        is_checked=is_checked
+        is_checked=is_checked,
+        is_hard_search=is_hard_search
     )
     total_pages = math.ceil(total / page_size) if total > 0 else 0
     return PaginatedResponse(

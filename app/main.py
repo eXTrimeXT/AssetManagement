@@ -48,7 +48,7 @@ from app.routers.assets import (
 from app.routers.permissions.router_permissions import router_permissions
 
 # Роутер инвентаризации
-from app.routers.router_inventorization import router_inventorization
+from app.routers.inventorization.router_inventorization import router_inventorization
 
 # Импорт роутеров карты цехов и позиций активов
 from app.routers.map_assets.router_workshop import router_workshop

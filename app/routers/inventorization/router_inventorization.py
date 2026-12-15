@@ -1,7 +1,7 @@
 import math
 import uuid
 from datetime import date
-from typing import Optional, Literal, List
+from typing import Optional, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File, Form, Response
 from starlette import status
@@ -14,7 +14,7 @@ from app.schemas.inventorization.InventorizationSchemas import (
     InventorizationReportResponse,
     InventorizationDiscrepanciesResponse,
     InventorizationSessionObj,
-    UpdateItemNoteRequest, CreateSessionByMaterialIdsResponse, CreateSessionByMaterialIdsRequest,
+    UpdateItemNoteRequest
 )
 from app.database.inventorization.crud_inventory_creation_task import (
     create_inventory_creation_task,
@@ -38,7 +38,7 @@ from app.database.inventorization.creation_task_enricher import build_creation_t
 from app.services.auth.auth_service import require_authorized_user, get_token_from_request
 from app.services.auth.permission_checker import require_capability, Capability, resolve_cost_center_filter, _get_user_role, Role
 from app.scheduler.scheduler import async_scheduler
-from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job, import_inventory_from_excel_job
+from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job
 from app.schemas.PaginationResponse import PaginatedResponse
 
 import logging
@@ -46,12 +46,7 @@ import logging
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.connection import get_db
-from app.models.inventorization.Inventorization import (
-    InventorizationSession,
-    InventorizationItem,
-    InventorizationStatus,
-)
-from app.services.assets.asset_list_service import fetch_sap_materials
+from app.models.inventorization.Inventorization import InventorizationStatus
 from app.models.inventorization.InventoryCreationTask import InventoryCreationTask
 from app.services.inventorization.excel_multi_sheet_import import process_excel_multi_sheet_import_job, build_import_template
 
@@ -795,201 +790,4 @@ async def download_multi_sheet_template(
         headers={
             "Content-Disposition": 'attachment; filename="inventory_multi_sheet_template.xlsx"'
         },
-    )
-
-
-@router_inventorization.post(
-    "/sessions/by-material-ids",
-    response_model=CreateSessionByMaterialIdsResponse,
-)
-async def create_session_by_material_ids(
-        payload: CreateSessionByMaterialIdsRequest,
-        db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user),
-        _cap=Depends(require_capability(Capability.EDIT_ASSETS)),
-):
-    """
-    Создаёт ОДНУ сессию инвентаризации по списку material_id.
-
-    Алгоритм:
-    1. Уникализируем material_id.
-    2. Ищем каждый material_id в SAP (батчами по 50, с fallback поштучно).
-    3. Создаём InventorizationSession + InventorizationItem'ы только для найденных.
-    4. Возвращаем session_id, количество созданных items и список ненайденных.
-    """
-    # 1. Уникализация
-    material_ids = list(dict.fromkeys(
-        str(m).strip() for m in payload.material_ids if str(m).strip()
-    ))
-    if not material_ids:
-        raise HTTPException(status_code=400, detail="Список material_ids пуст")
-
-    logger.info(
-        f"[BY-MATERIAL-IDS] Старт. Уникальных material_id: {len(material_ids)}, "
-        f"user={current_user.employee_id}"
-    )
-
-    # 2. Поиск в SAP
-    subject_mode = "NOT_NULLS" if payload.subject_to_inventory else "ALL"
-    found_items: List[dict] = []
-    found_mids: set = set()
-    not_found: List[str] = []
-
-    BATCH_SIZE = 50
-    for i in range(0, len(material_ids), BATCH_SIZE):
-        batch = material_ids[i:i + BATCH_SIZE]
-        batch_param = ";".join(batch)
-
-        try:
-            sap_response = await fetch_sap_materials(
-                offset=0,
-                page_size=1000,
-                material_id=batch_param,
-                search_mode="ALL",
-                base_material_name_like=None,
-                inventory_number=None,
-                serial_number=None,
-                employee_id=None,
-                cost_center_code_from=None,
-                cost_center_code_from_search_mode="ALL",
-                cost_center_shortname_from=None,
-                cost_center_code=None,
-                cost_center_shortname=None,
-                material_class=None,
-                subject_to_inventory=subject_mode,
-                is_write_off_date="NULLS",
-            )
-            batch_items = []
-            if sap_response.get("success") and "response" in sap_response:
-                batch_items = sap_response["response"].get("data") or []
-
-            if batch_items:
-                for sap_item in batch_items:
-                    mid = str(sap_item.get("material_id", "")).strip()
-                    if mid and mid not in found_mids:
-                        found_mids.add(mid)
-                        found_items.append(sap_item)
-            else:
-                # fallback: поштучно
-                for mid in batch:
-                    try:
-                        single = await fetch_sap_materials(
-                            offset=0,
-                            page_size=10,
-                            material_id=mid,
-                            search_mode="ALL",
-                            base_material_name_like=None,
-                            inventory_number=None,
-                            serial_number=None,
-                            employee_id=None,
-                            cost_center_code_from=None,
-                            cost_center_code_from_search_mode="ALL",
-                            cost_center_shortname_from=None,
-                            cost_center_code=None,
-                            cost_center_shortname=None,
-                            material_class=None,
-                            subject_to_inventory=subject_mode,
-                            is_write_off_date="NULLS",
-                        )
-                        if single.get("success") and "response" in single:
-                            for sap_item in (single["response"].get("data") or []):
-                                if mid not in found_mids:
-                                    found_mids.add(mid)
-                                    found_items.append(sap_item)
-                    except Exception as e:
-                        logger.warning(f"[BY-MATERIAL-IDS] Ошибка поиска {mid}: {e}")
-        except Exception as e:
-            logger.error(
-                f"[BY-MATERIAL-IDS] Ошибка батча {i // BATCH_SIZE + 1}: {e}",
-                exc_info=True,
-            )
-
-    not_found = [m for m in material_ids if m not in found_mids]
-
-    if not found_items:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Ни один material_id не найден в SAP. Не найдено: {len(not_found)}",
-        )
-
-    # 3. Создаём сессию
-    now = datetime.now()
-    if payload.start_date and payload.end_date:
-        if payload.end_date <= now:
-            status = InventorizationStatus.COMPLETED
-        elif payload.start_date <= now:
-            status = InventorizationStatus.IN_PROGRESS
-        else:
-            status = InventorizationStatus.PENDING
-    else:
-        status = InventorizationStatus.IN_PROGRESS
-
-    session_name = (
-            payload.session_name
-            or f"Импорт по material_id ({len(found_items)} шт.)"
-    )[:500]
-
-    session = InventorizationSession(
-        asset_type_id=None,
-        asset_type_name=session_name,
-        asset_type_en_name="material_ids_import",
-        asset_type_display_name=session_name,
-        subject_to_inventory=payload.subject_to_inventory,
-        status=status,
-        created_by=current_user.employee_id,
-        start_date=payload.start_date,
-        end_date=payload.end_date,
-    )
-    db.add(session)
-    await db.flush()
-
-    # 4. Items
-    seen_keys: set = set()
-    items_to_add: List[InventorizationItem] = []
-
-    for sap_item in found_items:
-        mat_id = str(sap_item.get("material_id", "")).strip() or None
-        inv_num = str(sap_item.get("inventory_number", "")).strip() or None
-        key = (mat_id, inv_num)
-        if key in seen_keys:
-            continue
-        seen_keys.add(key)
-
-        raw_serial = (
-                sap_item.get("long_serial_number")
-                or sap_item.get("serial_number")
-        )
-        clean_serial = raw_serial.strip() if isinstance(raw_serial, str) else raw_serial
-
-        items_to_add.append(
-            InventorizationItem(
-                session_id=session.session_id,
-                asset_id=None,
-                material_id=mat_id,
-                asset_name=sap_item.get("base_material_name"),
-                is_checked=False,
-                serial_number=clean_serial or None,
-                inventory_id=inv_num,
-                quantity=int(sap_item.get("quantity", 1))
-                if sap_item.get("quantity")
-                else 1,
-                quantity_fact=None,
-            )
-        )
-
-    db.add_all(items_to_add)
-    await db.commit()
-    await db.refresh(session)
-
-    logger.info(
-        f"[BY-MATERIAL-IDS] Сессия #{session.session_id} создана. "
-        f"Items: {len(items_to_add)}, не найдено: {len(not_found)}"
-    )
-
-    return CreateSessionByMaterialIdsResponse(
-        session_id=session.session_id,
-        status=session.status,
-        created_items=len(items_to_add),
-        not_found=not_found,
-        message=f"Сессия #{session.session_id} создана с {len(items_to_add)} активами",
     )

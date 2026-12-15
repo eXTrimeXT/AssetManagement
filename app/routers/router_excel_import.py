@@ -35,7 +35,7 @@ async def start_excel_import(
         current_user = Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.EDIT_ASSETS))
 ):
-    if not file.filename.endswith((".xlsx", ".xls")):
+    if not file.filename.lower().endswith((".xlsx", ".xls")):
         raise HTTPException(status_code=400, detail="Поддерживаются только файлы .xlsx или .xls")
 
     token = await get_token_from_request(request)

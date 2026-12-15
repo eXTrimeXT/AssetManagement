@@ -7,11 +7,9 @@ from typing import Optional, Literal, List
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
 from openpyxl import load_workbook
-from sqlalchemy.ext.asyncio import AsyncSession
 from starlette import status
 from datetime import datetime
 
-from app.database.connection import get_db
 from app.schemas.inventorization.InventorizationSchemas import (
     InventorizationSessionResponse,
     CheckItemRequest,
@@ -19,7 +17,7 @@ from app.schemas.inventorization.InventorizationSchemas import (
     InventorizationReportResponse,
     InventorizationDiscrepanciesResponse,
     InventorizationSessionObj,
-    UpdateItemNoteRequest,
+    UpdateItemNoteRequest, CreateSessionByMaterialIdsResponse, CreateSessionByMaterialIdsRequest,
 )
 from app.database.inventorization.crud_inventory_creation_task import (
     create_inventory_creation_task,
@@ -48,7 +46,6 @@ from app.schemas.PaginationResponse import PaginatedResponse
 
 import logging
 
-from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database.connection import get_db
@@ -815,33 +812,6 @@ async def import_sessions_from_excel(
         "sheet_names": target_sheets,
     }
 
-
-
-# ---------- Схемы ----------
-class CreateSessionByMaterialIdsRequest(BaseModel):
-    material_ids: List[str] = Field(
-        ...,
-        min_length=1,
-        description="Список material_id (номеров ОС) для включения в сессию",
-    )
-    start_date: Optional[datetime] = None
-    end_date: Optional[datetime] = None
-    subject_to_inventory: bool = False
-    session_name: Optional[str] = Field(
-        default=None,
-        description="Произвольное имя сессии (по умолчанию — 'Импорт по material_id')",
-    )
-
-
-class CreateSessionByMaterialIdsResponse(BaseModel):
-    session_id: int
-    status: str
-    created_items: int
-    not_found: List[str]
-    message: str
-
-
-# ---------- Эндпоинт ----------
 
 @router_inventorization.post(
     "/sessions/by-material-ids",

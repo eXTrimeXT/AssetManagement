@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, model_validator, field_validator
+from pydantic import BaseModel, ConfigDict, model_validator, field_validator, Field
 from datetime import datetime
 from typing import Optional, List
 
@@ -152,3 +152,26 @@ class InventorizationDiscrepanciesResponse(BaseModel):
     session_id: int
     total_discrepancies: int
     items: List[InventorizationItemDiscrepancy]
+
+# ---------- Схемы создания сессий по material_id ----------
+class CreateSessionByMaterialIdsRequest(BaseModel):
+    material_ids: List[str] = Field(
+        ...,
+        min_length=1,
+        description="Список material_id (номеров ОС) для включения в сессию",
+    )
+    start_date: Optional[datetime] = None
+    end_date: Optional[datetime] = None
+    subject_to_inventory: bool = False
+    session_name: Optional[str] = Field(
+        default=None,
+        description="Произвольное имя сессии (по умолчанию — 'Импорт по material_id')",
+    )
+
+
+class CreateSessionByMaterialIdsResponse(BaseModel):
+    session_id: int
+    status: str
+    created_items: int
+    not_found: List[str]
+    message: str

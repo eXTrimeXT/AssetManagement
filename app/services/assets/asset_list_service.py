@@ -774,14 +774,98 @@ def _merge_sap_with_local(
     return merged
 
 
-def _asset_to_response_dict(asset: Asset) -> Dict[str, Any]:
-    """Преобразует локальный Asset в dict формата ответа (для чисто локальных активов)."""
-    data = AssetResponse.model_validate(asset, from_attributes=True).model_dump()
-    # Гарантируем наличие material_id / inventory_id
-    data.setdefault("material_id", asset.material_id)
-    data.setdefault("inventory_id", asset.inventory_id)
-    return data
+# def _asset_to_response_dict(asset: Asset) -> Dict[str, Any]:
+#     """Преобразует локальный Asset в dict формата ответа (для чисто локальных активов)."""
+#     data = AssetResponse.model_validate(asset, from_attributes=True).model_dump()
+#     # Гарантируем наличие material_id / inventory_id
+#     data.setdefault("material_id", asset.material_id)
+#     data.setdefault("inventory_id", asset.inventory_id)
+#     return data
 
+
+def _asset_to_response_dict(asset: Asset) -> Dict[str, Any]:
+    """Преобразует локальный Asset в dict формата ответа (без model_validate)."""
+    # Пользователи — из уже загруженных assignments
+    users_list = []
+    serving_list = []
+    if asset.assignments:
+        for a in asset.assignments:
+            if a.end_date is not None:
+                continue
+            emp = a.employee
+            if not emp:
+                continue
+            user_dict = _employee_to_user_dict(
+                emp,
+                assignment_type=a.assignment_type.value if hasattr(a.assignment_type, 'value') else str(a.assignment_type),
+                start_date=a.start_date.isoformat() if a.start_date else None,
+            )
+            if a.assignment_type == AssignmentTypeEnum.SERVING:
+                serving_list.append(user_dict)
+            else:
+                users_list.append(user_dict)
+
+    # Локация
+    location = None
+    if asset.asset_positions:
+        active_pos = next((p for p in asset.asset_positions if p.is_active), None)
+        if active_pos:
+            location = {
+                "workshop_id": active_pos.workshop_id,
+                "workshop_name": active_pos.workshop.name if active_pos.workshop else None,
+                "place": active_pos.place,
+                "level": active_pos.level,
+                "x": active_pos.x,
+                "y": active_pos.y,
+            }
+
+    return {
+        "asset_id": asset.asset_id,
+        "name": asset.name,
+        "inventory_id": asset.inventory_id,
+        "serial_number": asset.serial_number,
+        "asset_status": asset.asset_status.status if asset.asset_status else None,
+        "asset_status_id": asset.asset_status_id,
+        "quantity": asset.quantity,
+        "comment": asset.comment,
+        "date_issue": asset.date_issue.isoformat() if asset.date_issue else None,
+        "date_purchasing": asset.date_purchasing.isoformat() if asset.date_purchasing else None,
+        "model_id": asset.model_id,
+        "model_name": asset.model_name,
+        "asset_type_id": asset.asset_type_id,
+        "asset_type_name": asset.asset_type.name if asset.asset_type else None,
+        "parent_id": asset.parent_id,
+        "parent_name": asset.parent_name,
+        "manufacturer_name": asset.manufacturer_name,
+        "vendor_name": asset.vendor_name,
+        "os_name": asset.os_name,
+        "every_week_check": asset.every_week_check,
+        "next_service": asset.next_service.isoformat() if asset.next_service else None,
+        "next_check": asset.next_check.isoformat() if getattr(asset, 'next_check', None) else None,
+        "service_period": asset.service_period,
+        "check_period": asset.check_period,
+        "created_by": asset.created_by,
+        "updated_by": asset.updated_by,
+        "created_at": asset.created_at.isoformat() if asset.created_at else None,
+        "updated_at": asset.updated_at.isoformat() if asset.updated_at else None,
+        "location": location,
+        "users": users_list,
+        "serving_users": serving_list,
+        "cost_center_code_from": asset.cost_center_code_from,
+        "cost_center_name_from": asset.cost_center_name_from,
+        "cost_center_shortname_from": asset.cost_center_shortname_from,
+        "cost_center_code": asset.cost_center_code,
+        "cost_center_name": asset.cost_center_name,
+        "cost_center_shortname": asset.cost_center_shortname,
+        "material_id": asset.material_id,
+        "material_class": asset.material_class,
+        "write_off_date": asset.write_off_date,
+        "material_class_name": getattr(asset, 'material_class_name', None),
+        # current_user / current_user_full_name
+        "current_user": users_list[0]["employee_id"] if users_list else None,
+        "current_user_full_name": users_list[0]["full_name_ru"] if users_list else None,
+        "parent": None,  # если нужно — заполнить
+    }
 
 def _sort_key(item: Dict[str, Any]) -> Tuple[int, int, str]:
     """

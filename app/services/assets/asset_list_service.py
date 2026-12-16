@@ -800,10 +800,7 @@ def _asset_to_response_dict(asset: Asset) -> Dict[str, Any]:
                 assignment_type=a.assignment_type.value if hasattr(a.assignment_type, 'value') else str(a.assignment_type),
                 start_date=a.start_date.isoformat() if a.start_date else None,
             )
-            if a.assignment_type == AssignmentTypeEnum.SERVING:
-                serving_list.append(user_dict)
-            else:
-                users_list.append(user_dict)
+            users_list.append(user_dict)
 
     # Локация
     location = None

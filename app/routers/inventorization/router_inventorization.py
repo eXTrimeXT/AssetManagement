@@ -6,6 +6,9 @@ from typing import Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File, Form, Response
 from starlette import status
 from datetime import datetime
+import logging
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.schemas.inventorization.InventorizationSchemas import (
     InventorizationSessionResponse,
@@ -40,15 +43,12 @@ from app.services.auth.permission_checker import require_capability, Capability,
 from app.scheduler.scheduler import async_scheduler
 from app.scheduler.jobs.check_start_and_finish_inventorization import calculate_total_sessions, create_inventory_sessions_job
 from app.schemas.PaginationResponse import PaginatedResponse
-
-import logging
-
-from sqlalchemy.ext.asyncio import AsyncSession
-
 from app.database.connection import get_db
 from app.models.inventorization.Inventorization import InventorizationStatus
 from app.models.inventorization.InventoryCreationTask import InventoryCreationTask
 from app.services.inventorization.excel_multi_sheet_import import process_excel_multi_sheet_import_job, build_import_template
+from app.database.inventorization.crud_sync_action_log import sync_inventory_session_batch
+from app.schemas.inventorization.SyncActionSchemas import SyncBatchResponse, SyncBatchRequest
 
 logger = logging.getLogger(__name__)
 
@@ -489,6 +489,58 @@ async def check_item(
 
     return {"message": "success"}
 
+@router_inventorization.post(
+    "/sessions/{session_id}/sync-batch",
+    response_model=SyncBatchResponse,
+    summary="Batch-синхронизация действий с оффлайн-устройства",
+    description=(
+            "RU: Принимает батч действий сканирования с оффлайн-устройства (Honeywell EDA52). "
+            "Обеспечивает идемпотентность через client_action_id. "
+            "Если сессия закрыта, все действия отклоняются.\n\n"
+            "EN: Accepts a batch of scan actions from an offline device. "
+            "Ensures idempotency via client_action_id. "
+            "If session is closed, all actions are rejected."
+    ),
+)
+async def sync_session_batch(
+        session_id: int,
+        data: SyncBatchRequest,
+        db: AsyncSession = Depends(get_db),
+        current_user=Depends(require_authorized_user),
+        _cap=Depends(require_capability(Capability.CREATE_INVENTORY)),
+):
+    # Проверяем, что employee_id в запросе совпадает с текущим пользователем
+    # (или это админ, который синхронизирует данные другого пользователя)
+    if data.employee_id != current_user.employee_id:
+        # Проверяем права администратора
+        from app.services.auth.permission_checker import Role, _get_user_role
+        from app.services.auth.auth_service import get_token_from_request
+
+        token = await get_token_from_request(current_user.request if hasattr(current_user, 'request') else None)
+        user_role = _get_user_role(token) if token else None
+
+        if user_role != Role.ADMIN:
+            raise HTTPException(
+                status_code=403,
+                detail="Нельзя синхронизировать данные другого пользователя"
+            )
+
+    try:
+        result = await sync_inventory_session_batch(
+            db=db,
+            session_id=session_id,
+            employee_id=data.employee_id,
+            actions=[action.model_dump() for action in data.actions],
+        )
+
+        return SyncBatchResponse(**result)
+
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        logger.error(f"[SYNC BATCH] Ошибка синхронизации сессии {session_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Внутренняя ошибка сервера")
+
 @router_inventorization.patch(
     "/sessions/{session_id}/items/{inventorization_id}/note",
     summary="Обновить примечание к элементу инвентаризации / Update Inventory Item Note",
@@ -775,8 +827,8 @@ async def import_excel_multi_sheet(
 
 @router_inventorization.get("/import-excel-multi-sheet/template")
 async def download_multi_sheet_template(
-        current_user=Depends(require_authorized_user),
-        _cap=Depends(require_capability(Capability.VIEW_INVENTORY)),
+        # current_user=Depends(require_authorized_user),
+        # _cap=Depends(require_capability(Capability.VIEW_INVENTORY)),
 ):
     """
     Скачать Excel-шаблон для импорта сессий инвентаризации.

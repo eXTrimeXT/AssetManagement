@@ -7,8 +7,6 @@ from app.models.inventorization.SyncActionLog import SyncActionLog
 from app.database.inventorization.crud_inventorization import get_inventory_session_by_id
 from app.models.inventorization.Inventorization import InventorizationStatus, InventorizationItem
 from app.models.inventorization.SyncActionLog import SyncActionLogStatus
-from app.database.inventorization.crud_inventorization import is_checked_item
-
 
 async def sync_inventory_session_batch(
         db: AsyncSession,
@@ -92,7 +90,7 @@ async def sync_inventory_session_batch(
             ))
             continue
 
-        if item and is_checked_item(item):
+        if item and item.is_checked == True:
             failed_actions.append({
                 "client_action_id": client_action_id,
                 "reason": "ASSET_IS_CHECKED",

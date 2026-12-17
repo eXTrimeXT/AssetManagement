@@ -873,11 +873,6 @@ async def migrate_asset_type_name_to_separate_columns(
         "errors": errors,
     }
 
-def is_checked_item(item: InventorizationItem | None) -> bool:
-    if item and item.is_checked:
-        return True
-    return False
-
 async def check_inventory_item(
         db: AsyncSession,
         session_id: int,
@@ -914,13 +909,13 @@ async def check_inventory_item(
     )
     item = result.scalar_one_or_none()
 
-    if item and not is_checked_item(item):
+    if item and item.is_checked == False:
         item.is_checked = True
         item.quantity_fact = quantity_fact
         item.checked_by = checked_by
         await db.commit()
         return True
-    elif item and is_checked_item(item):
+    elif item and item.is_checked == True:
         raise ValueError("Данный актив уже проверен!")
 
     return False

@@ -67,7 +67,7 @@ async def sync_inventory_session_batch(
             InventorizationItem.material_id == material_id,
             )
         if asset_id:
-            item_query = item_query.where(InventorizationItem.asset_id == asset_id)
+            item_query = item_query.where(InventorizationItem.inventorization_id == asset_id)
 
         item_result = await db.execute(item_query)
         item = item_result.scalar_one_or_none()

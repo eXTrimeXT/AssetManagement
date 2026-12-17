@@ -7,6 +7,7 @@ from app.models.inventorization.SyncActionLog import SyncActionLog
 from app.database.inventorization.crud_inventorization import get_inventory_session_by_id
 from app.models.inventorization.Inventorization import InventorizationStatus, InventorizationItem
 from app.models.inventorization.SyncActionLog import SyncActionLogStatus
+from database.inventorization.crud_inventorization import is_checked_item
 
 
 async def sync_inventory_session_batch(
@@ -88,6 +89,25 @@ async def sync_inventory_session_batch(
                 timestamp=timestamp,
                 status=SyncActionLogStatus.FAILED,
                 error_message="ASSET_NOT_IN_SESSION",
+            ))
+            continue
+
+        if item and is_checked_item(item):
+            failed_actions.append({
+                "client_action_id": client_action_id,
+                "reason": "ASSET_IS_CHECKED",
+            })
+            # Логируем неудачу
+            db.add(SyncActionLog(
+                client_action_id=client_action_id,
+                session_id=session_id,
+                employee_id=employee_id,
+                material_id=material_id,
+                asset_id=asset_id,
+                quantity_fact=quantity_fact,
+                timestamp=timestamp,
+                status=SyncActionLogStatus.FAILED,
+                error_message="ASSET_IS_CHECKED",
             ))
             continue
 

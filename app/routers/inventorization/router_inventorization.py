@@ -475,17 +475,21 @@ async def check_item(
             detail="Количество не может быть меньше 0"
         )
 
-    success = await check_inventory_item(
-        db=db,
-        session_id=session_id,
-        asset_id=data.asset_id,       # <-- ПЕРЕДАЕМ asset_id (может быть None)
-        material_id=data.material_id, # <-- ПЕРЕДАЕМ material_id (может быть None)
-        checked_by=current_user.employee_id,
-        quantity_fact=data.quantity_fact
-    )
+    try:
+        success = await check_inventory_item(
+            db=db,
+            session_id=session_id,
+            asset_id=data.asset_id,       # <-- ПЕРЕДАЕМ asset_id (может быть None)
+            material_id=data.material_id, # <-- ПЕРЕДАЕМ material_id (может быть None)
+            checked_by=current_user.employee_id,
+            quantity_fact=data.quantity_fact
+        )
 
-    if not success:
-        raise HTTPException(status_code=404, detail="Актив не найден в этой сессии инвентаризации")
+        if not success:
+            raise HTTPException(status_code=404, detail="Актив не найден в этой сессии инвентаризации")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"{e}")
+
 
     return {"message": "success"}
 

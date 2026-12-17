@@ -7,7 +7,7 @@ from app.models.inventorization.SyncActionLog import SyncActionLog
 from app.database.inventorization.crud_inventorization import get_inventory_session_by_id
 from app.models.inventorization.Inventorization import InventorizationStatus, InventorizationItem
 from app.models.inventorization.SyncActionLog import SyncActionLogStatus
-from database.inventorization.crud_inventorization import is_checked_item
+from app.database.inventorization.crud_inventorization import is_checked_item
 
 
 async def sync_inventory_session_batch(

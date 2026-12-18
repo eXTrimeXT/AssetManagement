@@ -63,6 +63,7 @@ async def get_inventory_sessions_list(
         db: AsyncSession,
         page: int = 1,
         page_size: int = 100,
+        is_get_full: bool = False,
         session_id: Optional[int] = None,
         status: Optional[str] = None,
         department_codes: Optional[List[str]] = None,
@@ -169,9 +170,11 @@ async def get_inventory_sessions_list(
     query = (
         query
         .order_by(InventorizationSession.session_id.desc())
-        .offset(offset)
-        .limit(page_size)
     )
+
+    if not is_get_full:
+        query = query.offset(offset).limit(page_size)
+
     result = await db.execute(query)
     rows = result.all()
 
@@ -353,7 +356,12 @@ async def get_inventory_sessions_list(
             "subject_to_inventory": session.subject_to_inventory,
         })
 
-    total_pages = (total + page_size - 1) // page_size if total > 0 else 0
+    if not is_get_full:
+        total_pages = (total + page_size - 1) // page_size if total > 0 else 0
+    else:
+        total_pages = 1
+        page_size = total
+
     return {
         "items": sessions_data,
         "total": total,

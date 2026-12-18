@@ -72,7 +72,7 @@ router_inventorization = APIRouter(prefix="/inventorization", tags=["Assets Inve
 async def get_sessions(
         request: Request,
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
+        page_size: int = Query(100, ge=0, le=200, description="Размер страницы (0 - получить всё)"),
         session_id: int = Query(None, description="Поиск по id"),
         status: Optional[Literal["pending", "in_progress", "completed"]] = Query(
             None,
@@ -164,10 +164,15 @@ async def get_sessions(
     if material_classes:
         classes_list = [c.strip() for c in material_classes.split(";") if c.strip()]
 
+    is_get_full = False
+    if page_size == 0:
+        is_get_full = True
+
     result = await get_inventory_sessions_list(
         db=db,
         page=page,
         page_size=page_size,
+        is_get_full=is_get_full,
         session_id=session_id,
         status=status,
         department_codes=dept_codes_list,
@@ -205,7 +210,7 @@ async def get_sessions(
 async def get_session_items(
         session_id: int,
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(100, ge=0, le=200, description="Размер страницы"),
+        page_size: int = Query(100, ge=0, le=200, description="Размер страницы (0 - получить всё)"),
         material_id: Optional[str] = Query(None, description="Поиск по номеру основного средства"),
         name: Optional[str] = Query(None, description="Поиск по имени"),
         serial_number: Optional[str] = Query(None, description="Поиск по серийному номеру"),

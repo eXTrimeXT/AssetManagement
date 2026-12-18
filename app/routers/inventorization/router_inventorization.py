@@ -205,7 +205,7 @@ async def get_sessions(
 async def get_session_items(
         session_id: int,
         page: int = Query(1, ge=1, description="Номер страницы (начинается с 1)"),
-        page_size: int = Query(100, ge=1, le=200, description="Размер страницы"),
+        page_size: int = Query(100, ge=0, le=200, description="Размер страницы"),
         material_id: Optional[str] = Query(None, description="Поиск по номеру основного средства"),
         name: Optional[str] = Query(None, description="Поиск по имени"),
         serial_number: Optional[str] = Query(None, description="Поиск по серийному номеру"),
@@ -216,11 +216,16 @@ async def get_session_items(
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
 ):
+    is_get_full = False
+    if page_size == 0:
+        is_get_full = True
+
     items, total = await get_inventory_items_by_session_id(
         db=db,
         session_id=session_id,
         page=page,
         page_size=page_size,
+        is_get_full=is_get_full,
         material_id=material_id,
         name=name,
         serial_number=serial_number,
@@ -228,7 +233,12 @@ async def get_session_items(
         is_checked=is_checked,
         is_hard_search=is_hard_search
     )
-    total_pages = math.ceil(total / page_size) if total > 0 else 0
+    if page_size != 0:
+        total_pages = math.ceil(total / page_size) if total > 0 else 0
+    else:
+        page_size = total
+        total_pages = 1
+
     return PaginatedResponse(
         items=list(items),
         total=total,

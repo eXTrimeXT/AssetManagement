@@ -55,6 +55,8 @@ class InventorizationSession(Base):
     asset_type = relationship("AssetType", foreign_keys=[asset_type_id])
     creator = relationship("Employee", foreign_keys=[created_by], lazy="selectin")
     closed = relationship("Employee", foreign_keys=[closed_by], lazy="selectin")
+    
+    sync_logs = relationship("SyncActionLog", back_populates="session", cascade="all, delete-orphan")
 
     @property
     def status_ru(self) -> Optional[str]:

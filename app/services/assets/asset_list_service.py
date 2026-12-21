@@ -578,12 +578,11 @@ async def fetch_sap_materials(
         "employee_id_search_mode": search_mode,
     }
     if material_id:
+        if len(material_id) == 11: material_id = f"0{material_id}"
         params["material_id"] = material_id
     if base_material_name_like:
         params["base_material_name_like"] = base_material_name_like
     if inventory_number:
-        # 10000003328
-        if len(inventory_number) == 11: inventory_number = f"0{inventory_number}"
         params["inventory_number"] = inventory_number
     if serial_number:
         if is_long_serial_number:

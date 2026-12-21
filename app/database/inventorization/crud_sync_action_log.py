@@ -8,7 +8,6 @@ from app.database.inventorization.crud_inventorization import get_inventory_sess
 from app.models.inventorization.Inventorization import InventorizationStatus, InventorizationItem
 from app.models.inventorization.SyncActionLog import SyncActionLogStatus
 
-
 async def sync_inventory_session_batch(
         db: AsyncSession,
         session_id: int,
@@ -67,7 +66,7 @@ async def sync_inventory_session_batch(
             InventorizationItem.material_id == material_id,
             )
         if asset_id:
-            item_query = item_query.where(InventorizationItem.asset_id == asset_id)
+            item_query = item_query.where(InventorizationItem.inventorization_id == asset_id)
 
         item_result = await db.execute(item_query)
         item = item_result.scalar_one_or_none()
@@ -88,6 +87,25 @@ async def sync_inventory_session_batch(
                 timestamp=timestamp,
                 status=SyncActionLogStatus.FAILED,
                 error_message="ASSET_NOT_IN_SESSION",
+            ))
+            continue
+
+        if item and item.is_checked == True:
+            failed_actions.append({
+                "client_action_id": client_action_id,
+                "reason": "ASSET_IS_CHECKED",
+            })
+            # Логируем неудачу
+            db.add(SyncActionLog(
+                client_action_id=client_action_id,
+                session_id=session_id,
+                employee_id=employee_id,
+                material_id=material_id,
+                asset_id=asset_id,
+                quantity_fact=quantity_fact,
+                timestamp=timestamp,
+                status=SyncActionLogStatus.FAILED,
+                error_message="ASSET_IS_CHECKED",
             ))
             continue
 

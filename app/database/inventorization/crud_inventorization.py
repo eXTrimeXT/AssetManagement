@@ -63,6 +63,7 @@ async def get_inventory_sessions_list(
         db: AsyncSession,
         page: int = 1,
         page_size: int = 100,
+        is_get_full: bool = False,
         session_id: Optional[int] = None,
         status: Optional[str] = None,
         department_codes: Optional[List[str]] = None,
@@ -169,9 +170,11 @@ async def get_inventory_sessions_list(
     query = (
         query
         .order_by(InventorizationSession.session_id.desc())
-        .offset(offset)
-        .limit(page_size)
     )
+
+    if not is_get_full:
+        query = query.offset(offset).limit(page_size)
+
     result = await db.execute(query)
     rows = result.all()
 
@@ -353,7 +356,12 @@ async def get_inventory_sessions_list(
             "subject_to_inventory": session.subject_to_inventory,
         })
 
-    total_pages = (total + page_size - 1) // page_size if total > 0 else 0
+    if not is_get_full:
+        total_pages = (total + page_size - 1) // page_size if total > 0 else 0
+    else:
+        total_pages = 1
+        page_size = total
+
     return {
         "items": sessions_data,
         "total": total,
@@ -369,6 +377,7 @@ async def get_inventory_items_by_session_id(
         session_id: int,
         page: int = 1,
         page_size: int = 100,
+        is_get_full: bool = False,
         material_id: Optional[str] = None,
         name: Optional[str] = None,
         serial_number: Optional[str] = None,
@@ -411,6 +420,19 @@ async def get_inventory_items_by_session_id(
     total = total_result.scalar() or 0
 
     # Получаем пагинированный список элементов
+    # offset = (page - 1) * page_size
+    # items_query = (
+    #     select(InventorizationItem)
+    #     .where(*conditions)
+    #     .options(
+    #         # === ДОБАВЛЕНО: Явная загрузка данных сотрудника ===
+    #         selectinload(InventorizationItem.checked_employee)
+    #     )
+    #     .order_by(InventorizationItem.inventorization_id) # Добавляем порядок для стабильной пагинации
+    #     .offset(offset)
+    #     .limit(page_size)
+    # )
+
     offset = (page - 1) * page_size
     items_query = (
         select(InventorizationItem)
@@ -420,9 +442,11 @@ async def get_inventory_items_by_session_id(
             selectinload(InventorizationItem.checked_employee)
         )
         .order_by(InventorizationItem.inventorization_id) # Добавляем порядок для стабильной пагинации
-        .offset(offset)
-        .limit(page_size)
     )
+
+    if not is_get_full:
+        items_query = items_query.offset(offset).limit(page_size)
+
     items_result = await db.execute(items_query)
     items = items_result.scalars().all()
 
@@ -909,12 +933,14 @@ async def check_inventory_item(
     )
     item = result.scalar_one_or_none()
 
-    if item:
+    if item and item.is_checked == False:
         item.is_checked = True
         item.quantity_fact = quantity_fact
         item.checked_by = checked_by
         await db.commit()
         return True
+    elif item and item.is_checked == True:
+        raise ValueError("Данный актив уже проверен!")
 
     return False
 

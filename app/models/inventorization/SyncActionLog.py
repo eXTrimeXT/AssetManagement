@@ -39,7 +39,8 @@ class SyncActionLog(Base):
     error_message = Column(String(500), nullable=True)
 
     employee = relationship("Employee", foreign_keys=[employee_id], lazy="selectin")
-
+    # Обновляем relationship для корректной работы ORM
+    session = relationship("InventorizationSession", back_populates="sync_logs")
     @property
     def status_ru(self) -> Optional[str]:
         if not self.status:

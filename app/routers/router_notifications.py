@@ -1,12 +1,8 @@
-import asyncio
-import json
 import math
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect, WebSocketException
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, Literal
-
-from starlette.responses import StreamingResponse
 
 from app.database.connection import get_db
 from app.database.crud_notifications import (
@@ -111,104 +107,6 @@ async def get_my_notifications(
     ).model_dump(mode="json")
 
 
-# @router_notifications.get(
-#     "/stream",
-#     summary="Стрим уведомлений через SSE / Stream Notifications via SSE",
-#     description=(
-#             "RU: Эндпоинт Server-Sent Events (SSE) для получения уведомлений в реальном времени. "
-#             "При подключении отправляется текущее состояние (источник `initial`), "
-#             "затем при каждом изменении — обновлённое состояние (источник `update`). "
-#             "Поддерживает фильтрацию по `asset_id`, `session_id`, направлению и типу уведомления. "
-#             "Соединение поддерживается до отключения клиента. Требуется авторизация.\n\n"
-#             "EN: Server-Sent Events (SSE) endpoint for receiving notifications in real time. "
-#             "Upon connection, the current state is sent (source `initial`), "
-#             "then on each change — the updated state (source `update`). "
-#             "Supports filtering by `asset_id`, `session_id`, direction, and notification type. "
-#             "The connection is maintained until the client disconnects. Authorization is required."
-#     )
-# )
-# async def stream_notifications(
-#         asset_id: Optional[int] = Query(None, description="Фильтр по ID актива"),
-#         session_id: Optional[int] = Query(None, description="Фильтр по ID сессии инвентаризации"),
-#         direction: Literal["incoming", "outgoing", "all"] = Query("all", description="incoming, outgoing или all"),
-#         notification_type: Literal["all", "asset", "session"] = Query("all", description="Тип уведомления: all, asset или session"),
-#         db: AsyncSession = Depends(get_db),
-#         current_user=Depends(require_authorized_user),
-# ):
-#     employee_id = current_user.employee_id
-#     queue = await notification_manager.connect(employee_id)
-#     logger.debug(f"Подключение к SSE: employee_id = {employee_id}, direction = {direction}")
-#
-#     async def get_full_state():
-#         notifications, total = await get_notifications_by_employee(
-#             db=db,
-#             employee_id=employee_id,
-#             page=1,
-#             page_size=200,
-#             only_unread=False,
-#             asset_id=asset_id,
-#             session_id=session_id,
-#             direction=direction,
-#             notification_type=notification_type,
-#         )
-#
-#         counts = await get_notification_counts(db, employee_id)
-#         total_pages = math.ceil(total / 100) if total > 0 else 0
-#
-#         # Один проход валидации с context={"viewer_id": ...}.
-#         # Никакого model_dump здесь — сериализация произойдёт ниже,
-#         # когда FastAPI/StreamingResponse будет писать JSON-строку.
-#         items = [
-#             NotificationResponse.model_validate(
-#                 n,
-#                 context={"viewer_id": employee_id, "direction": direction},
-#             )
-#             for n in notifications
-#         ]
-#
-#         # Сериализуем через PaginatedNotificationResponse один раз вручную,
-#         # чтобы гарантированно не запускать повторную валидацию без context.
-#         paginated = PaginatedNotificationResponse(
-#             items=items,
-#             total=total,
-#             page=1,
-#             page_size=100,
-#             total_pages=total_pages,
-#             has_next=1 < total_pages,
-#             has_previous=False,
-#             unchecked_count=counts["unchecked_count"],
-#             checked_count=counts["checked_count"],
-#         )
-#
-#         return paginated.model_dump(mode="json")
-#
-#     async def event_generator():
-#         try:
-#             initial_state = await get_full_state()
-#             initial_state["source"] = "initial"
-#             yield f"data: {json.dumps(initial_state, ensure_ascii=False)}\n\n"
-#
-#             while True:
-#                 _ = await queue.get()
-#                 updated_state = await get_full_state()
-#                 updated_state["source"] = "update"
-#                 yield f"data: {json.dumps(updated_state, ensure_ascii=False)}\n\n"
-#
-#         except asyncio.CancelledError:
-#             notification_manager.disconnect(employee_id, queue)
-#             logger.debug(f"Клиент {employee_id} отключился от потока SSE")
-#             raise
-#
-#     return StreamingResponse(
-#         event_generator(),
-#         media_type="text/event-stream",
-#         headers={
-#             "Cache-Control": "no-cache",
-#             "Connection": "keep-alive",
-#         },
-#     )
-
-
 @router_notifications.websocket("/ws")
 async def websocket_endpoint(
         websocket: WebSocket,
@@ -220,7 +118,7 @@ async def websocket_endpoint(
     Подходит для Android/iOS клиентов.
     Авторизация происходит через query-параметр ?token=...
 
-    ВНИМАНИЕ: Этот эндпоинт не отображается в Swagger/OpenAPI из-за ограничений стандарта OpenAPI.
+    ВНИМАНИЕ: Этот эндпоинт не отображается в Swagger из-за ограничений стандарта OpenAPI.
 
     Инструкция по подключению:
     1. URL: ws://your-domain/api/notifications/ws?token=YOUR_JWT_TOKEN

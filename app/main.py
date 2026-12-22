@@ -155,7 +155,7 @@ async def db_notification_listener():
 app = FastAPI(
     lifespan=lifespan,
     title="IT Assets API",
-    description="API для управления IT-активами компании",
+    description="API для управления активами",
     version="1.0.0",
 )
 
@@ -195,7 +195,7 @@ app.include_router(router_asset_history, prefix="/api")             # Истор
 app.include_router(router_asset_write_off, prefix="/api")           # Списание активов
 app.include_router(router_asset_confirmation, prefix="/api")        # Роутер подтверждения наличия
 
-app.include_router(router_permissions, prefix="/api")   # Роутер прав по роли пользователя
+app.include_router(router_permissions, prefix="/api")               # Роутер прав по роли пользователя
 
 app.include_router(router_inventorization, prefix="/api")           # Инвентаризация активов
 app.include_router(router_from_sap, prefix="/api")                  # Импорт активов из SAP

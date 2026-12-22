@@ -221,29 +221,6 @@ async def get_unread_count(db: AsyncSession, employee_id: str) -> int:
     )
     return result.scalar_one()
 
-async def get_notifications_grouped_by_asset(
-        db: AsyncSession,
-        employee_id: str,
-) -> dict:
-    result = await db.execute(
-        select(Notification)
-        .options(
-            selectinload(Notification.asset),
-            selectinload(Notification.initiator),
-        )
-        .where(Notification.employee_id == employee_id)
-        .order_by(Notification.created_at.desc())
-    )
-    notifications = result.scalars().all()
-
-    grouped = {}
-    for n in notifications:
-        if n.asset_id not in grouped:
-            grouped[n.asset_id] = []
-        grouped[n.asset_id].append(n)
-    return grouped
-
-
 async def mark_as_read(
         db: AsyncSession,
         notification_id: int,

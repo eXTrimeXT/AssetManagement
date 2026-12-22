@@ -11,7 +11,6 @@ from app.database.connection import get_db
 from app.database.zup.crud_zup_employees import update_employee_active_directory_login, get_employee_by_email
 from app.database.zup.crud_zup_employees import get_employee_by_active_directory_login
 from app.services.auth.system_users import MockSystemEmployee, SYSTEM_USERS
-from app.schemas.auth.AuthSchemas import PermissionDepartments
 from dotenv import load_dotenv
 
 load_dotenv()

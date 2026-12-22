@@ -1,3 +1,4 @@
+import asyncio
 import math
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -127,7 +128,7 @@ async def websocket_endpoint(
 
     Формат входящих данных от сервера (JSON):
     {
-        "type": "initial_state" | "notification",
+        "type": "initial_state" | "notification" | "ping",
         "unread_count": 5,
         "data": { ... } // Данные уведомления
     }
@@ -142,23 +143,16 @@ async def websocket_endpoint(
             return
 
         # Получаем employee_id.
-        # Примечание: get_user_from_token возвращает UserJWTData.
-        # Если employee_id нет в токене напрямую, его можно получить из БД по login,
-        # но для скорости WS подключения обычно полагаются на данные в токене или делают отдельный запрос.
-        # В вашем UserJWTData может не быть employee_id, поэтому проверим структуру.
-        # Если в токене есть поле 'employee_id', используем его. Если нет - ищем в БД.
-
-        # Попытка взять из токена (если вы добавляли это в payload при генерации)
         employee_id = getattr(user_data, 'employee_id', None)
 
-        # Если в токене нет ID, ищем сотрудника в БД по логину (как в require_authorized_user)
+        # Если в токене нет ID, ищем сотрудника в БД по логину
         if not employee_id:
             from app.database.zup.crud_zup_employees import get_employee_by_active_directory_login
             employee_obj = await get_employee_by_active_directory_login(db, login=user_data.login)
             if employee_obj:
                 employee_id = employee_obj.employee_id
             else:
-                # Пробуем поиск по email, если логин не совпал
+                # Пробуем поиск по email
                 from app.database.zup.crud_zup_employees import get_employee_by_email
                 employee_obj = await get_employee_by_email(db, email=str(user_data.email))
                 if employee_obj:
@@ -178,9 +172,10 @@ async def websocket_endpoint(
 
     # Подключаем пользователя к менеджеру уведомлений
     await notification_manager.connect(employee_id, websocket)
+    heartbeat_task = None
 
     try:
-        # Отправляем начальное состояние (опционально, но полезно для Android)
+        # Отправляем начальное состояние
         notifications, total = await get_notifications_by_employee(
             db=db,
             employee_id=employee_id,
@@ -197,15 +192,29 @@ async def websocket_endpoint(
         }
         await websocket.send_json(initial_data)
 
-        # Основной цикл ожидания сообщений от клиента (heartbeat или команды)
+        # Запускаем задачу для отправки heartbeat (пингов)
+        async def send_heartbeat():
+            try:
+                while True:
+                    await asyncio.sleep(30)
+                    await websocket.send_json({"type": "ping"})
+            except Exception:
+                pass
+
+        heartbeat_task = asyncio.create_task(send_heartbeat())
+
+        # Основной цикл ожидания сообщений от клиента
         while True:
             data = await websocket.receive_text()
-            # Здесь можно добавить обработку команд от Android, например:
-            # if data == "ping": await websocket.send_text("pong")
+            # Здесь можно добавить обработку команд от Android, если нужно
 
     except WebSocketDisconnect:
+        if 'heartbeat_task' in locals():
+            heartbeat_task.cancel()
         notification_manager.disconnect(employee_id, websocket)
     except Exception as e:
+        if 'heartbeat_task' in locals():
+            heartbeat_task.cancel()
         logger.error(f"WS Connection Error for {employee_id}: {e}")
         notification_manager.disconnect(employee_id, websocket)
 

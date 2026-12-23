@@ -79,6 +79,7 @@ async def get_inventory_sessions_list(
         inventory_id: Optional[str] = None,
         material_id: Optional[str] = None,
         current_user_role: Optional[str] = None,
+        is_hard_search: Optional[bool] = False,
 ) -> dict:
     from sqlalchemy.orm import aliased
 
@@ -154,11 +155,20 @@ async def get_inventory_sessions_list(
             InventorizationItem.session_id == InventorizationSession.session_id
         )
         if serial_number:
-            item_exists_query = item_exists_query.where(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
+            if is_hard_search:
+                item_exists_query = item_exists_query.where(InventorizationItem.serial_number == serial_number)
+            else:
+                item_exists_query = item_exists_query.where(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
         if inventory_id:
-            item_exists_query = item_exists_query.where(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
+            if is_hard_search:
+                item_exists_query = item_exists_query.where(InventorizationItem.inventory_id == inventory_id)
+            else:
+                item_exists_query = item_exists_query.where(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
         if material_id:
-            item_exists_query = item_exists_query.where(InventorizationItem.material_id.ilike(f"%{material_id}%"))
+            if is_hard_search:
+                item_exists_query = item_exists_query.where(InventorizationItem.material_id == material_id)
+            else:
+                item_exists_query = item_exists_query.where(InventorizationItem.material_id.ilike(f"%{material_id}%"))
 
         query = query.where(item_exists_query.exists())
 
@@ -383,7 +393,7 @@ async def get_inventory_items_by_session_id(
         serial_number: Optional[str] = None,
         inventory_id: Optional[str] = None,
         is_checked: Optional[str] = None,
-        is_hard_search: Optional[bool] = True
+        is_hard_search: Optional[bool] = False
 ) -> Tuple[Sequence[InventorizationItem], int]:
     """Получить элементы сессии инвентаризации с пагинацией. Возвращает (items, total_count)"""
 

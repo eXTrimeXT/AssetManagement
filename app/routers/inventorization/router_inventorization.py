@@ -113,6 +113,7 @@ async def get_sessions(
         serial_number: Optional[str] = Query(None, description="Серийный номер актива"),
         inventory_id: Optional[str] = Query(None, description="Инвентарный номер актива"),
         material_id: Optional[str] = Query(None, description="SAP-номер (material_id) актива"),
+        is_hard_search: Optional[bool] = Query(False, description="Поиск по ilike или жесткий поиск. По умолчанию поиск по ilike"),
         db: AsyncSession = Depends(get_db),
         current_user=Depends(require_authorized_user),
         _cap=Depends(require_capability(Capability.VIEW_INVENTORY))
@@ -186,7 +187,8 @@ async def get_sessions(
         serial_number=serial_number,
         inventory_id=inventory_id,
         material_id=material_id,
-        current_user_role=current_user_role
+        current_user_role=current_user_role,
+        is_hard_search=is_hard_search
     )
     return PaginatedResponse(**result)
 

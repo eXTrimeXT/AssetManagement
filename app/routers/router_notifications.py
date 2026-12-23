@@ -173,7 +173,6 @@ async def websocket_endpoint(
     # Подключаем пользователя к менеджеру уведомлений
     await notification_manager.connect(employee_id, websocket)
     heartbeat_task = None
-
     try:
         # Отправляем начальное состояние
         notifications, total = await get_notifications_by_employee(

@@ -30,6 +30,7 @@ class InventorizationItemResponse(BaseModel):
     checked_by: Optional[str] = None
     checked_by_full_name: Optional[str] = None
     note: Optional[str] = None
+    checked_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 

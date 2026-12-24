@@ -2,7 +2,7 @@ import io
 import re
 import asyncio
 from datetime import datetime, date
-from typing import Optional, Sequence, Tuple, List, Dict
+from typing import Optional, Sequence, Tuple, List, Dict, Any
 from openpyxl import load_workbook
 
 import logging
@@ -32,6 +32,7 @@ from app.services.auth.permission_checker import Role
 
 logger = logging.getLogger(__name__)
 
+
 def determine_inventory_status(start_date: Optional[datetime], end_date: Optional[datetime]) -> str:
     """
     Определяет актуальный статус сессии на основе дат.
@@ -51,6 +52,7 @@ def determine_inventory_status(start_date: Optional[datetime], end_date: Optiona
     # Иначе она в ожидании
     return InventorizationStatus.PENDING
 
+
 async def get_inventory_session_by_id(db: AsyncSession, session_id: int) -> Optional[InventorizationSession]:
     result = await db.execute(
         select(InventorizationSession)
@@ -58,6 +60,7 @@ async def get_inventory_session_by_id(db: AsyncSession, session_id: int) -> Opti
         .where(InventorizationSession.session_id == session_id)
     )
     return result.scalar_one_or_none()
+
 
 async def get_inventory_sessions_list(
         db: AsyncSession,
@@ -79,6 +82,7 @@ async def get_inventory_sessions_list(
         inventory_id: Optional[str] = None,
         material_id: Optional[str] = None,
         current_user_role: Optional[str] = None,
+        is_hard_search: Optional[bool] = False,
 ) -> dict:
     from sqlalchemy.orm import aliased
 
@@ -112,7 +116,6 @@ async def get_inventory_sessions_list(
         elif current_user_role == Role.ASSET_RESPONSIBLE:
             # ASSET_RESPONSIBLE видит как MANAGER (только сессии ASSETS_MANAGER)
             query = query.where(InventorizationSession.created_by_role == Role.ASSETS_MANAGER)
-
 
     if session_id:
         query = query.where(InventorizationSession.session_id == session_id)
@@ -154,11 +157,21 @@ async def get_inventory_sessions_list(
             InventorizationItem.session_id == InventorizationSession.session_id
         )
         if serial_number:
-            item_exists_query = item_exists_query.where(InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
+            if is_hard_search:
+                item_exists_query = item_exists_query.where(InventorizationItem.serial_number == serial_number)
+            else:
+                item_exists_query = item_exists_query.where(
+                    InventorizationItem.serial_number.ilike(f"%{serial_number}%"))
         if inventory_id:
-            item_exists_query = item_exists_query.where(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
+            if is_hard_search:
+                item_exists_query = item_exists_query.where(InventorizationItem.inventory_id == inventory_id)
+            else:
+                item_exists_query = item_exists_query.where(InventorizationItem.inventory_id.ilike(f"%{inventory_id}%"))
         if material_id:
-            item_exists_query = item_exists_query.where(InventorizationItem.material_id.ilike(f"%{material_id}%"))
+            if is_hard_search:
+                item_exists_query = item_exists_query.where(InventorizationItem.material_id == material_id)
+            else:
+                item_exists_query = item_exists_query.where(InventorizationItem.material_id.ilike(f"%{material_id}%"))
 
         query = query.where(item_exists_query.exists())
 
@@ -372,6 +385,7 @@ async def get_inventory_sessions_list(
         "has_previous": page > 1,
     }
 
+
 async def get_inventory_items_by_session_id(
         db: AsyncSession,
         session_id: int,
@@ -383,7 +397,7 @@ async def get_inventory_items_by_session_id(
         serial_number: Optional[str] = None,
         inventory_id: Optional[str] = None,
         is_checked: Optional[str] = None,
-        is_hard_search: Optional[bool] = True
+        is_hard_search: Optional[bool] = False
 ) -> Tuple[Sequence[InventorizationItem], int]:
     """Получить элементы сессии инвентаризации с пагинацией. Возвращает (items, total_count)"""
 
@@ -441,7 +455,7 @@ async def get_inventory_items_by_session_id(
             # === ДОБАВЛЕНО: Явная загрузка данных сотрудника ===
             selectinload(InventorizationItem.checked_employee)
         )
-        .order_by(InventorizationItem.inventorization_id) # Добавляем порядок для стабильной пагинации
+        .order_by(InventorizationItem.inventorization_id)  # Добавляем порядок для стабильной пагинации
     )
 
     if not is_get_full:
@@ -451,6 +465,7 @@ async def get_inventory_items_by_session_id(
     items = items_result.scalars().all()
 
     return items, total
+
 
 # Создание сессий
 async def create_inventory_sessions(
@@ -504,6 +519,7 @@ async def create_inventory_sessions(
             await _update_progress(failed=True)
 
     return created_sessions_data
+
 
 async def _create_single_inventory_session(
         db: AsyncSession,
@@ -639,7 +655,7 @@ async def _create_single_inventory_session(
                     cost_center_shortname_from=None,
                     cost_center_code=None,
                     cost_center_shortname=None,
-                    material_class=sap_material_class_param, # ← все классы через ';'
+                    material_class=sap_material_class_param,  # ← все классы через ';'
                     is_write_off_date="NULLS",
                     subject_to_inventory=param_subject_to_inventory,
                 )
@@ -788,6 +804,7 @@ async def _create_single_inventory_session(
     await db.refresh(session)
     return session
 
+
 async def migrate_asset_type_name_to_separate_columns(
         db: AsyncSession,
 ) -> dict:
@@ -897,12 +914,13 @@ async def migrate_asset_type_name_to_separate_columns(
         "errors": errors,
     }
 
+
 async def check_inventory_item(
         db: AsyncSession,
         session_id: int,
         asset_id: Optional[int] = None,
         material_id: Optional[str] = None,
-        checked_by: str = None, # Сделал без дефолта, так как он обязателен из роутера
+        checked_by: str = None,  # Сделал без дефолта, так как он обязателен из роутера
         quantity_fact: Optional[int] = None,
 ) -> bool:
     # quantity_fact не может быть меньше 0
@@ -937,12 +955,14 @@ async def check_inventory_item(
         item.is_checked = True
         item.quantity_fact = quantity_fact
         item.checked_by = checked_by
+        item.checked_at = datetime.now()
         await db.commit()
         return True
     elif item and item.is_checked == True:
         raise ValueError("Данный актив уже проверен!")
 
     return False
+
 
 async def update_inventory_item_note(
         db: AsyncSession,
@@ -966,7 +986,9 @@ async def update_inventory_item_note(
     await db.commit()
     return True
 
-async def complete_inventory_session(db: AsyncSession, session_id: int, closed_by: str) -> Optional[InventorizationSession]:
+
+async def complete_inventory_session(db: AsyncSession, session_id: int, closed_by: str) -> Optional[
+    InventorizationSession]:
     session = await get_inventory_session_by_id(db, session_id)
     if not session:
         raise ValueError("Сессия не найдена.")
@@ -1036,6 +1058,7 @@ async def complete_inventory_session(db: AsyncSession, session_id: int, closed_b
     await db.refresh(session)
     return session
 
+
 async def get_inventorization_report(
         db: AsyncSession,
         session_id: int,
@@ -1097,6 +1120,7 @@ async def get_inventorization_report(
         "not_checked_count": unchecked,
     }
 
+
 async def get_inventorization_discrepancies(
         db: AsyncSession,
         session_id: int,
@@ -1152,6 +1176,7 @@ async def get_inventorization_discrepancies(
         "items": discrepancies,
     }
 
+
 async def delete_inventorization_session(db: AsyncSession, session_id: int) -> Optional[InventorizationSession]:
     obj = await get_inventory_session_by_id(db, session_id)
     if not obj:
@@ -1169,7 +1194,6 @@ async def delete_inventorization_session(db: AsyncSession, session_id: int) -> O
         async_scheduler.remove_job(job_id_end)
         logger.info(f"[INVENTORY SCHEDULER] Удалена задача завершения сессии {session_id}")
 
-
     # Сначала удаляем все связанные элементы (items)
     # Используем прямой DELETE-запрос для эффективности
     await db.execute(
@@ -1178,6 +1202,7 @@ async def delete_inventorization_session(db: AsyncSession, session_id: int) -> O
     await db.delete(obj)
     await db.commit()
     return obj
+
 
 async def _get_mvz_map_for_items(
         items: List,
@@ -1270,17 +1295,24 @@ async def _get_mvz_map_for_items(
         data = (sap_response.get("response") or {}).get("data") or []
         expected_set = set(expected_ids)
         for sap_item in data:
-            mid = str(sap_item.get("material_id") or "").strip()
-            if mid and mid in expected_set and mid not in result:
+            mid = str(sap_item.get("material_id", "")).strip()
+            if mid in expected_set and mid not in result:
                 result[mid] = {
+                    # Ответственное МВЗ (уже есть)
                     "code": sap_item.get("cost_center_code_from"),
                     "name": sap_item.get("cost_center_name_from"),
                     "shortname": sap_item.get("cost_center_shortname_from"),
+
+                    # МВЗ Пользователя (НОВОЕ)
+                    "user_code": sap_item.get("cost_center_code"),
+                    "user_name": sap_item.get("cost_center_name"),
+                    "user_shortname": sap_item.get("cost_center_shortname"),
+
                     "found": True,
                 }
         return result
 
-    async def _fetch_one(mid: str, mode: str) -> Dict[str, Optional[str]]:
+    async def _fetch_one(mid: str, mode: str) -> dict[str, bool | Any] | dict[str, bool | None]:
         """Поштучный запрос (fallback)."""
         try:
             sap_response = await fetch_sap_materials(
@@ -1295,6 +1327,12 @@ async def _get_mvz_map_for_items(
                     "code": sap_item.get("cost_center_code_from"),
                     "name": sap_item.get("cost_center_name_from"),
                     "shortname": sap_item.get("cost_center_shortname_from"),
+
+                    # МВЗ Пользователя (НОВОЕ)
+                    "user_code": sap_item.get("cost_center_code"),
+                    "user_name": sap_item.get("cost_center_name"),
+                    "user_shortname": sap_item.get("cost_center_shortname"),
+
                     "found": True,
                 }
         except Exception as e:
@@ -1389,6 +1427,7 @@ async def _get_mvz_map_for_items(
 
     return mvz_map
 
+
 async def export_inventory_session_to_excel(
         db: AsyncSession,
         session_id: int
@@ -1478,8 +1517,11 @@ async def export_inventory_session_to_excel(
         "Проверено",
         "Проверил",
         "Разница",
+        "Время проверки",
         "МВЗ",
         "Код МВЗ",
+        "МВЗ Пользователь",
+        "Код МВЗ Пользователь",
     ]
 
     start_row = 13  # строка, с которой начинается таблица (шапка)
@@ -1525,13 +1567,25 @@ async def export_inventory_session_to_excel(
         else:
             ws.cell(row=idx, column=10, value="")
 
+        # Форматируем время проверки в читаемый вид (если есть)
+        checked_at_str = item.checked_at.strftime("%Y-%m-%d %H:%M:%S") if item.checked_at else ""
+        ws.cell(row=idx, column=11, value=checked_at_str)
+
         # === МВЗ ===
         mvz_info = mvz_map.get(str(item.material_id).strip(), {}) if item.material_id else {}
-        mvz_name = mvz_info.get("name") or ""
-        mvz_code = mvz_info.get("code") or ""
+        mvz_name_from = mvz_info.get("name") or ""
+        mvz_code_from = mvz_info.get("code") or ""
 
-        ws.cell(row=idx, column=11, value=mvz_name)   # «МВЗ» — полное название
-        ws.cell(row=idx, column=12, value=mvz_code)   # «Код МВЗ»
+        mvz_name = mvz_info.get("user_name") or ""
+        mvz_code = mvz_info.get("user_code") or ""
+
+        # Ответственное МВЗ
+        ws.cell(row=idx, column=12, value=mvz_name_from)
+        ws.cell(row=idx, column=13, value=mvz_code_from)
+
+        # МВЗ Пользователь
+        ws.cell(row=idx, column=14, value=mvz_name)
+        ws.cell(row=idx, column=15, value=mvz_code)
 
     # === 8. Автофильтр + фиксация шапки ===
     last_row = start_row + len(items)
@@ -1545,8 +1599,25 @@ async def export_inventory_session_to_excel(
         end_color="FFC7CE",
         fill_type="solid",
     )
+    # Ответственный МВЗ
     ws.conditional_formatting.add(
-        f"K{start_row + 1}:K{last_row}",
+        f"L{start_row + 1}:L{last_row}", # K - 11-я колонка (МВЗ)
+        CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
+    )
+
+    ws.conditional_formatting.add(
+    f"M{start_row + 1}:M{last_row}", # L = 12-я колонка (Код МВЗ)
+    CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
+    )
+
+    # МВЗ Пользователь
+    ws.conditional_formatting.add(
+        f"N{start_row + 1}:N{last_row}", # K - 13-я колонка (МВЗ Пользователь)
+        CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
+    )
+
+    ws.conditional_formatting.add(
+        f"O{start_row + 1}:O{last_row}", # L = 14-я колонка (Код МВЗ Пользователь)
         CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
     )
 
@@ -1626,6 +1697,7 @@ async def export_inventory_session_to_excel(
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": f"attachment; filename={filename}"},
     )
+
 
 # ИМПОРТ СЕССИЙ ИЗ EXCEL
 async def import_inventory_from_excel(
@@ -1740,7 +1812,8 @@ async def _create_session_from_excel_sheet(
     header = None
     for i, row in enumerate(rows[:5]):  # заголовок обычно в первых 5 строках
         row_str = [str(c).strip() if c is not None else "" for c in row]
-        if any("Основное средство" in c for c in row_str) or any("ОС число" in c for c in row_str) or any("Asset" in c for c in row_str):
+        if any("Основное средство" in c for c in row_str) or any("ОС число" in c for c in row_str) or any(
+                "Asset" in c for c in row_str):
             header_idx = i
             header = row_str
             break
@@ -1971,7 +2044,7 @@ async def _fetch_sap_assets_by_inventory_numbers(
     BATCH_SIZE = 50
     for i in range(0, len(asset_nums), BATCH_SIZE):
         batch = asset_nums[i:i + BATCH_SIZE]
-        found_in_batch: set[str] = set()   # ← локально на батч
+        found_in_batch: set[str] = set()  # ← локально на батч
 
         batch_param = ";".join(batch)
         try:

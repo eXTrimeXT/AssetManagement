@@ -1,17 +1,13 @@
 import asyncio
-import json
 import math
 import logging
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional, Literal
-
-from starlette.responses import StreamingResponse
 
 from app.database.connection import get_db
 from app.database.crud_notifications import (
     get_notifications_by_employee,
-    get_notifications_grouped_by_asset,
     mark_as_read,
     mark_all_as_read,
     delete_notification,
@@ -21,9 +17,8 @@ from app.database.crud_notifications import (
 from app.schemas.notifications.NotificationSchemas import (
     NotificationResponse,
     PaginatedNotificationResponse,
-    NotificationGroupedItem,
 )
-from app.services.auth.auth_service import require_authorized_user
+from app.services.auth.auth_service import require_authorized_user, get_user_from_token, TokenValidationError
 from app.services.notifications import notification_manager
 
 logger = logging.getLogger(__name__)
@@ -113,163 +108,114 @@ async def get_my_notifications(
     ).model_dump(mode="json")
 
 
-@router_notifications.get(
-    "/stream",
-    summary="Стрим уведомлений через SSE / Stream Notifications via SSE",
-    description=(
-            "RU: Эндпоинт Server-Sent Events (SSE) для получения уведомлений в реальном времени. "
-            "При подключении отправляется текущее состояние (источник `initial`), "
-            "затем при каждом изменении — обновлённое состояние (источник `update`). "
-            "Поддерживает фильтрацию по `asset_id`, `session_id`, направлению и типу уведомления. "
-            "Соединение поддерживается до отключения клиента. Требуется авторизация.\n\n"
-            "EN: Server-Sent Events (SSE) endpoint for receiving notifications in real time. "
-            "Upon connection, the current state is sent (source `initial`), "
-            "then on each change — the updated state (source `update`). "
-            "Supports filtering by `asset_id`, `session_id`, direction, and notification type. "
-            "The connection is maintained until the client disconnects. Authorization is required."
-    )
-)
-async def stream_notifications(
-        asset_id: Optional[int] = Query(None, description="Фильтр по ID актива"),
-        session_id: Optional[int] = Query(None, description="Фильтр по ID сессии инвентаризации"),
-        direction: Literal["incoming", "outgoing", "all"] = Query("all", description="incoming, outgoing или all"),
-        notification_type: Literal["all", "asset", "session"] = Query("all", description="Тип уведомления: all, asset или session"),
+@router_notifications.websocket("/ws")
+async def websocket_endpoint(
+        websocket: WebSocket,
         db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user),
+        token: str = Query(..., description="JWT токен для авторизации"),
 ):
-    employee_id = current_user.employee_id
-    queue = await notification_manager.connect(employee_id)
-    logger.debug(f"Подключение к SSE: employee_id = {employee_id}, direction = {direction}")
+    """
+    WebSocket endpoint для получения уведомлений в реальном времени.
+    Подходит для Android/iOS клиентов.
+    Авторизация происходит через query-параметр ?token=...
 
-    async def get_full_state():
+    ВНИМАНИЕ: Этот эндпоинт не отображается в Swagger из-за ограничений стандарта OpenAPI.
+
+    Инструкция по подключению:
+    1. URL: ws://your-domain/api/notifications/ws?token=YOUR_JWT_TOKEN
+    2. Метод: GET (для handshake)
+    3. Протокол: WebSocket
+
+    Формат входящих данных от сервера (JSON):
+    {
+        "type": "initial_state" | "notification" | "ping",
+        "unread_count": 5,
+        "data": { ... } // Данные уведомления
+    }
+    """
+    employee_id = None
+    try:
+        # Используем вашу функцию для проверки и декодирования токена
+        user_data = get_user_from_token(token)
+
+        if not user_data or not user_data.login:
+            await websocket.close(code=4001, reason="Invalid token payload")
+            return
+
+        # Получаем employee_id.
+        employee_id = getattr(user_data, 'employee_id', None)
+
+        # Если в токене нет ID, ищем сотрудника в БД по логину
+        if not employee_id:
+            from app.database.zup.crud_zup_employees import get_employee_by_active_directory_login
+            employee_obj = await get_employee_by_active_directory_login(db, login=user_data.login)
+            if employee_obj:
+                employee_id = employee_obj.employee_id
+            else:
+                # Пробуем поиск по email
+                from app.database.zup.crud_zup_employees import get_employee_by_email
+                employee_obj = await get_employee_by_email(db, email=str(user_data.email))
+                if employee_obj:
+                    employee_id = employee_obj.employee_id
+
+        if not employee_id:
+            await websocket.close(code=4003, reason="Employee not found")
+            return
+
+    except TokenValidationError:
+        await websocket.close(code=4001, reason="Token validation failed")
+        return
+    except Exception as e:
+        logger.error(f"WS Auth Error: {e}")
+        await websocket.close(code=4001, reason="Authentication error")
+        return
+
+    # Подключаем пользователя к менеджеру уведомлений
+    await notification_manager.connect(employee_id, websocket)
+    heartbeat_task = None
+    try:
+        # Отправляем начальное состояние
         notifications, total = await get_notifications_by_employee(
             db=db,
             employee_id=employee_id,
             page=1,
-            page_size=200,
-            only_unread=False,
-            asset_id=asset_id,
-            session_id=session_id,
-            direction=direction,
-            notification_type=notification_type,
+            page_size=10,
+            only_unread=True
         )
-
         counts = await get_notification_counts(db, employee_id)
-        total_pages = math.ceil(total / 100) if total > 0 else 0
 
-        # Один проход валидации с context={"viewer_id": ...}.
-        # Никакого model_dump здесь — сериализация произойдёт ниже,
-        # когда FastAPI/StreamingResponse будет писать JSON-строку.
-        items = [
-            NotificationResponse.model_validate(
-                n,
-                context={"viewer_id": employee_id, "direction": direction},
-            )
-            for n in notifications
-        ]
+        initial_data = {
+            "type": "initial_state",
+            "unread_count": counts["unchecked_count"],
+            "message": "Connected to notification stream"
+        }
+        await websocket.send_json(initial_data)
 
-        # Сериализуем через PaginatedNotificationResponse один раз вручную,
-        # чтобы гарантированно не запускать повторную валидацию без context.
-        paginated = PaginatedNotificationResponse(
-            items=items,
-            total=total,
-            page=1,
-            page_size=100,
-            total_pages=total_pages,
-            has_next=1 < total_pages,
-            has_previous=False,
-            unchecked_count=counts["unchecked_count"],
-            checked_count=counts["checked_count"],
-        )
+        # Запускаем задачу для отправки heartbeat (пингов)
+        async def send_heartbeat():
+            try:
+                while True:
+                    await asyncio.sleep(30)
+                    await websocket.send_json({"type": "ping"})
+            except Exception:
+                pass
 
-        return paginated.model_dump(mode="json")
+        heartbeat_task = asyncio.create_task(send_heartbeat())
 
-    async def event_generator():
-        try:
-            initial_state = await get_full_state()
-            initial_state["source"] = "initial"
-            yield f"data: {json.dumps(initial_state, ensure_ascii=False)}\n\n"
+        # Основной цикл ожидания сообщений от клиента
+        while True:
+            data = await websocket.receive_text()
+            # Здесь можно добавить обработку команд от Android, если нужно
 
-            while True:
-                _ = await queue.get()
-                updated_state = await get_full_state()
-                updated_state["source"] = "update"
-                yield f"data: {json.dumps(updated_state, ensure_ascii=False)}\n\n"
-
-        except asyncio.CancelledError:
-            notification_manager.disconnect(employee_id, queue)
-            logger.debug(f"Клиент {employee_id} отключился от потока SSE")
-            raise
-
-    return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-        },
-    )
-
-
-@router_notifications.get(
-    "/my/grouped",
-    summary="Получить уведомления, сгруппированные по активу / Get Notifications Grouped by Asset",
-    description=(
-            "RU: Возвращает список уведомлений текущего пользователя, сгруппированных по `asset_id`. "
-            "Для каждой группы указывается информация об активе (название, инвентарный номер), "
-            "общее количество уведомлений и количество непрочитанных. "
-            "Computed-поля вычисляются с учётом роли текущего пользователя. "
-            "Требуется авторизация.\n\n"
-            "EN: Returns a list of notifications for the current user, grouped by `asset_id`. "
-            "For each group, asset information is provided (name, inventory number), "
-            "total number of notifications, and the number of unread ones. "
-            "Computed fields are calculated based on the current user's role. "
-            "Authorization is required."
-    )
-)
-async def get_my_notifications_grouped(
-        db: AsyncSession = Depends(get_db),
-        current_user=Depends(require_authorized_user),
-):
-    """Получить уведомления, сгруппированные по активу.
-
-    ВАЖНО: декоратор НЕ использует response_model=List[NotificationGroupedItem],
-    потому что FastAPI при повторной валидации создаёт вложенные
-    NotificationResponse без context={"viewer_id": ...}, из-за чего
-    computed-поля (event_type_ru, direction_ru и т.д.) вычисляются от
-    «анонимного» зрителя и получают дефолтные значения.
-    """
-    employee_id = current_user.employee_id
-    grouped = await get_notifications_grouped_by_asset(db, employee_id)
-
-    result = []
-    for asset_id, notifications in grouped.items():
-        asset = notifications[0].asset if notifications else None
-        unread = sum(1 for n in notifications if n.status == "unread")
-
-        # Явно валидируем каждое уведомление с context — как в /my.
-        validated_notifications = [
-            NotificationResponse.model_validate(
-                n,
-                context={"viewer_id": employee_id, "direction": "all"},
-            )
-            for n in notifications
-        ]
-
-        result.append(
-            NotificationGroupedItem(
-                asset_id=asset_id,
-                asset_name=asset.name if asset else None,
-                asset_inventory_id=asset.inventory_id if asset else None,
-                notifications=validated_notifications,
-                total=len(notifications),
-                unread_count=unread,
-            )
-        )
-
-    # Сериализуем один раз вручную, чтобы FastAPI не запускал повторную
-    # валидацию через response_model (без context).
-    return [item.model_dump(mode="json") for item in result]
+    except WebSocketDisconnect:
+        if 'heartbeat_task' in locals():
+            heartbeat_task.cancel()
+        notification_manager.disconnect(employee_id, websocket)
+    except Exception as e:
+        if 'heartbeat_task' in locals():
+            heartbeat_task.cancel()
+        logger.error(f"WS Connection Error for {employee_id}: {e}")
+        notification_manager.disconnect(employee_id, websocket)
 
 
 @router_notifications.get(

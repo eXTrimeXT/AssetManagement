@@ -99,13 +99,3 @@ class PaginatedNotificationResponse(BaseModel):
     has_previous: bool
     unchecked_count: int
     checked_count: int
-
-
-class NotificationGroupedItem(BaseModel):
-    asset_id: Optional[int] = None
-    session_id: Optional[int] = None
-    asset_name: Optional[str] = None
-    asset_inventory_id: Optional[str] = None
-    notifications: List[NotificationResponse]
-    total: int
-    unread_count: int

@@ -955,6 +955,7 @@ async def check_inventory_item(
         item.is_checked = True
         item.quantity_fact = quantity_fact
         item.checked_by = checked_by
+        item.checked_at = datetime.now()
         await db.commit()
         return True
     elif item and item.is_checked == True:
@@ -1516,6 +1517,7 @@ async def export_inventory_session_to_excel(
         "Проверено",
         "Проверил",
         "Разница",
+        "Время проверки",
         "МВЗ",
         "Код МВЗ",
         "МВЗ Пользователь",
@@ -1565,6 +1567,10 @@ async def export_inventory_session_to_excel(
         else:
             ws.cell(row=idx, column=10, value="")
 
+        # Форматируем время проверки в читаемый вид (если есть)
+        checked_at_str = item.checked_at.strftime("%Y-%m-%d %H:%M:%S") if item.checked_at else ""
+        ws.cell(row=idx, column=11, value=checked_at_str)
+
         # === МВЗ ===
         mvz_info = mvz_map.get(str(item.material_id).strip(), {}) if item.material_id else {}
         mvz_name_from = mvz_info.get("name") or ""
@@ -1574,12 +1580,12 @@ async def export_inventory_session_to_excel(
         mvz_code = mvz_info.get("user_code") or ""
 
         # Ответственное МВЗ
-        ws.cell(row=idx, column=11, value=mvz_name_from)
-        ws.cell(row=idx, column=12, value=mvz_code_from)
+        ws.cell(row=idx, column=12, value=mvz_name_from)
+        ws.cell(row=idx, column=13, value=mvz_code_from)
 
         # МВЗ Пользователь
-        ws.cell(row=idx, column=13, value=mvz_name)
-        ws.cell(row=idx, column=14, value=mvz_code)
+        ws.cell(row=idx, column=14, value=mvz_name)
+        ws.cell(row=idx, column=15, value=mvz_code)
 
     # === 8. Автофильтр + фиксация шапки ===
     last_row = start_row + len(items)
@@ -1595,23 +1601,23 @@ async def export_inventory_session_to_excel(
     )
     # Ответственный МВЗ
     ws.conditional_formatting.add(
-        f"K{start_row + 1}:K{last_row}", # K - 11-я колонка (МВЗ)
+        f"L{start_row + 1}:L{last_row}", # K - 11-я колонка (МВЗ)
         CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
     )
 
     ws.conditional_formatting.add(
-    f"L{start_row + 1}:L{last_row}", # L = 12-я колонка (Код МВЗ)
+    f"M{start_row + 1}:M{last_row}", # L = 12-я колонка (Код МВЗ)
     CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
     )
 
     # МВЗ Пользователь
     ws.conditional_formatting.add(
-        f"M{start_row + 1}:M{last_row}", # K - 13-я колонка (МВЗ Пользователь)
+        f"N{start_row + 1}:N{last_row}", # K - 13-я колонка (МВЗ Пользователь)
         CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
     )
 
     ws.conditional_formatting.add(
-        f"N{start_row + 1}:N{last_row}", # L = 14-я колонка (Код МВЗ Пользователь)
+        f"O{start_row + 1}:O{last_row}", # L = 14-я колонка (Код МВЗ Пользователь)
         CellIsRule(operator="equal", formula=['""'], fill=empty_mvz_fill),
     )
 

@@ -95,6 +95,7 @@ class InventorizationItem(Base):
 
     checked_by = Column(String(20), ForeignKey("zup_employees.employee_id"), nullable=True) # Кто сверил
     note = Column(String(500), nullable=True)                       # примечение
+    checked_at = Column(DateTime(), nullable=True)                  # локальное время сканирования актива
 
     session = relationship("InventorizationSession", back_populates="items")
 
